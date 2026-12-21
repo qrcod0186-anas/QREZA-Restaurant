@@ -1,0 +1,1084 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>QREZA Restaurant — لوحة إدارة المطعم</title>
+
+    <!-- خطوط Google: Cairo و Amiri و Playfair Display -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,700;1,700&family=Cairo:wght@300;400;600;700;800&family=Playfair+Display:ital,wght@0,500;0,700;1,400&display=swap" rel="stylesheet" />
+
+    <!-- مكتبة أيقونات Font Awesome -->
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet" />
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        cairo: ['Cairo', 'sans-serif'],
+                        amiri: ['Amiri', 'serif'],
+                        playfair: ['Playfair Display', 'serif'],
+                    },
+                    colors: {
+                        obsidian: '#0A0A0A',
+                        charcoal: '#121212',
+                        slatePanel: '#16161A',
+                        gold: {
+                            light: '#F4DF8F',
+                            DEFAULT: '#D4AF37',
+                            dark: '#9C7B16',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        body {
+            font-family: 'Cairo', sans-serif;
+            background-color: #070707;
+            color: #F5F5F5;
+            min-height: 100vh;
+            overflow-x: hidden;
+        }
+
+        .marble-bg {
+            background-color: #080808;
+            background-image:
+                radial-gradient(circle at 20% 20%, rgba(212, 175, 55, 0.08) 0%, transparent 45%),
+                radial-gradient(circle at 80% 80%, rgba(212, 175, 55, 0.06) 0%, transparent 45%),
+                linear-gradient(135deg, rgba(255,255,255,0.02) 0%, transparent 50%, rgba(255,255,255,0.015) 100%);
+        }
+
+        .text-gold-gradient {
+            background: linear-gradient(135deg, #F4DF8F 0%, #D4AF37 50%, #AA820A 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body class="marble-bg text-white min-h-screen flex flex-col items-center">
+
+    <!-- حاوية لوحة إدارة المطعم -->
+    <div class="w-full max-w-6xl px-3 sm:px-6 py-5 flex-grow" id="adminAppWrapper">
+        <div class="bg-slatePanel/95 border border-gold/30 rounded-3xl shadow-2xl overflow-hidden flex flex-col min-h-[760px]">
+            <!-- رأس لوحة المطعم -->
+            <div class="bg-obsidian/90 border-b border-gold/25 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-xl font-bold text-gold-gradient flex items-center gap-2">
+                        <i class="fa-solid fa-store text-gold"></i>
+                        <span>لوحة إدارة المطعم — كافيه سهرانين</span>
+                    </h2>
+                    <p class="text-xs text-neutral-400 mt-0.5">إدارة الطلبات، المنيو، الطاولات، الإضافات، والإعدادات المالية.</p>
+                </div>
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span id="adminAlertBadge" class="hidden px-3 py-1 rounded-full bg-red-500/20 border border-red-500/40 text-red-300 text-[11px] font-bold">
+                        <i class="fa-solid fa-bell ml-1 animate-pulse"></i><span id="adminAlertCount">0</span> تنبيهات
+                    </span>
+                    <span class="px-3 py-1 rounded-full bg-gold/10 border border-gold/35 text-gold-light text-[11px] font-bold">
+                        <i class="fa-solid fa-database ml-1"></i>LocalStorage نشط
+                    </span>
+                    <button class="px-3.5 py-1.5 rounded-xl bg-charcoal border border-gold/40 text-gold-light text-xs font-bold hover:bg-gold/15 transition-colors" onclick="openSharedSessionTab('7')">
+                        <i class="fa-solid fa-up-right-from-square ml-1"></i>معاينة العميل (طاولة 7)
+                    </button>
+                </div>
+            </div>
+
+            <!-- تبويبات لوحة التحكم -->
+            <div class="bg-obsidian/60 border-b border-gold/20 px-4 py-2 flex gap-2 overflow-x-auto no-scrollbar">
+                <button class="admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-gold text-obsidian shadow" data-tab="summary" onclick="switchAdminTab('summary')">
+                    <i class="fa-solid fa-chart-pie ml-1.5"></i>الملخص
+                </button>
+                <button class="admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-gold/25 text-neutral-300 hover:border-gold/60" data-tab="orders" onclick="switchAdminTab('orders')">
+                    <i class="fa-solid fa-clipboard-list ml-1.5"></i>الطلبات والاستدعاءات
+                </button>
+                <button class="admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-gold/25 text-neutral-300 hover:border-gold/60" data-tab="menu" onclick="switchAdminTab('menu')">
+                    <i class="fa-solid fa-utensils ml-1.5"></i>إدارة المنيو
+                </button>
+                <button class="admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-gold/25 text-neutral-300 hover:border-gold/60" data-tab="modifiers" onclick="switchAdminTab('modifiers')">
+                    <i class="fa-solid fa-layer-group ml-1.5"></i>مجموعات الإضافات
+                </button>
+                <button class="admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-gold/25 text-neutral-300 hover:border-gold/60" data-tab="tables" onclick="switchAdminTab('tables')">
+                    <i class="fa-solid fa-chair ml-1.5"></i>الطاولات وQR
+                </button>
+                <button class="admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-gold/25 text-neutral-300 hover:border-gold/60" data-tab="settings" onclick="switchAdminTab('settings')">
+                    <i class="fa-solid fa-sliders ml-1.5"></i>الخدمات والإعدادات
+                </button>
+                <button class="admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-red-500/35 text-red-300 hover:border-red-400" data-tab="testing" onclick="switchAdminTab('testing')">
+                    <i class="fa-solid fa-flask ml-1.5"></i>وضع الاختبار
+                </button>
+            </div>
+
+            <!-- محتوى تبويبات الإدارة -->
+            <div class="p-4 sm:p-6 flex-grow overflow-y-auto" id="adminTabContent"></div>
+        </div>
+    </div>
+
+    <!-- نافذة التأكيد (Confirm Dialog Modal) -->
+    <div id="confirmDialogModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="w-full max-w-sm bg-slatePanel border border-gold/40 rounded-3xl p-5 shadow-2xl space-y-4">
+            <h3 id="confirmDialogTitle" class="text-base font-bold text-gold-light">تأكيد الإجراء</h3>
+            <p id="confirmDialogMsg" class="text-xs text-neutral-300 leading-relaxed"></p>
+            <div class="flex items-center gap-2 pt-2">
+                <button id="confirmDialogYesBtn" class="flex-1 py-2.5 rounded-xl bg-gold text-obsidian text-xs font-bold hover:bg-gold-light transition-colors">
+                    تأكيد
+                </button>
+                <button onclick="closeConfirmDialog()" class="flex-1 py-2.5 rounded-xl bg-charcoal border border-gold/30 text-neutral-300 text-xs font-bold hover:bg-white/5 transition-colors">
+                    إلغاء
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- إشعار منبثق (Toast Notification) -->
+    <div id="toastBox" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-obsidian/95 border border-gold/50 rounded-2xl px-4 py-3 shadow-2xl flex items-center gap-2.5 max-w-[90vw]">
+        <i id="toastIcon" class="fa-solid fa-circle-check text-gold text-base shrink-0"></i>
+        <span id="toastMsg" class="text-xs font-bold text-white"></span>
+    </div>
+
+    <script>
+        // ============================================================
+        // === 1. الثوابت وإدارة الحالة المركزية (LocalStorage)     ===
+        // ============================================================
+        const STORAGE_KEY = 'qreza_menu_prototype_v1';
+
+        const ORDER_STATUSES = [
+            { key: 'new', label: 'جديد', color: 'bg-blue-500/20 text-blue-300 border-blue-500/40' },
+            { key: 'accepted', label: 'تم استلام الطلب', color: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40' },
+            { key: 'preparing', label: 'قيد التحضير', color: 'bg-amber-500/20 text-amber-300 border-amber-500/40' },
+            { key: 'ready', label: 'جاهز', color: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
+            { key: 'served', label: 'تم تقديمه', color: 'bg-teal-500/20 text-teal-300 border-teal-500/40' },
+            { key: 'bill_requested', label: 'تم طلب الفاتورة', color: 'bg-gold/20 text-gold-light border-gold/50' },
+            { key: 'closed', label: 'تم إغلاق الطلب', color: 'bg-neutral-500/20 text-neutral-300 border-neutral-500/40' },
+            { key: 'cancelled', label: 'ملغي', color: 'bg-red-500/20 text-red-300 border-red-500/40' }
+        ];
+
+        function uid(prefix = 'id') {
+            return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        }
+
+        function nowTimeStr() {
+            return new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+        }
+
+        function getStatusMeta(key) {
+            return ORDER_STATUSES.find(s => s.key === key) || ORDER_STATUSES[0];
+        }
+
+        function createDefaultState() {
+            return {
+                settings: {
+                    restaurantName: 'كافيه سهرانين',
+                    restaurantDesc: 'قهوة مختصة، أطباق شهية، وأجواء راقية',
+                    bannerUrl: 'https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?auto=format&fit=crop&w=900&q=80',
+                    isOpen: true,
+                    workingHours: '10:00 ص - 02:00 ص',
+                    features: {
+                        serviceFeeEnabled: true,
+                        taxEnabled: true,
+                        discountEnabled: true,
+                        couponsEnabled: true,
+                        addonsEnabled: true,
+                        sizesEnabled: true,
+                        notesEnabled: true,
+                        callWaiterEnabled: true,
+                        requestBillEnabled: true,
+                        showOrderStatusToCustomer: true,
+                        showPrepTime: true,
+                        showFeeBreakdownToCustomer: true,
+                        minOrderEnabled: false,
+                        itemAvailabilityTimeEnabled: false
+                    },
+                    afterBillPolicy: 'block',
+                    pricing: {
+                        serviceFeeType: 'percent',
+                        serviceFeeValue: 10,
+                        taxPercent: 14,
+                        taxInclusive: false,
+                        discountType: 'percent',
+                        discountValue: 0,
+                        discountScope: 'order',
+                        minOrderAmount: 100
+                    },
+                    coupons: [
+                        { code: 'QREZA10', type: 'percent', value: 10, active: true, label: 'خصم 10%' },
+                        { code: 'VIP50', type: 'fixed', value: 50, active: true, label: 'خصم 50 ج.م' },
+                        { code: 'WELCOME15', type: 'percent', value: 15, active: true, label: 'خصم ترحيبي 15%' }
+                    ]
+                },
+                modifierGroups: [
+                    {
+                        id: 'mg_bread',
+                        name: 'نوع الخبز',
+                        required: true,
+                        min: 1,
+                        max: 1,
+                        active: true,
+                        options: [
+                            { id: 'opt_brioche', name: 'خبز بريوش', price: 0 },
+                            { id: 'opt_sesame', name: 'خبز بالسمسم', price: 0 },
+                            { id: 'opt_gf', name: 'خبز خالي من الجلوتين', price: 15 }
+                        ]
+                    },
+                    {
+                        id: 'mg_addons',
+                        name: 'إضافات البرجر',
+                        required: false,
+                        min: 0,
+                        max: 3,
+                        active: true,
+                        options: [
+                            { id: 'opt_cheese', name: 'جبنة شيدر إضافية', price: 15 },
+                            { id: 'opt_mush', name: 'مشروم سوتيه', price: 20 },
+                            { id: 'opt_jalapeno', name: 'هلابينو حار', price: 0 },
+                            { id: 'opt_sauce', name: 'صوص سهرانين الخاص', price: 10 }
+                        ]
+                    },
+                    {
+                        id: 'mg_milk',
+                        name: 'نوع الحليب',
+                        required: true,
+                        min: 1,
+                        max: 1,
+                        active: true,
+                        options: [
+                            { id: 'opt_full', name: 'حليب كامل الدسم', price: 0 },
+                            { id: 'opt_skim', name: 'حليب قليل الدسم', price: 0 },
+                            { id: 'opt_almond', name: 'حليب لوز', price: 20 }
+                        ]
+                    }
+                ],
+                categories: [
+                    { id: 'fastfood', titleAr: 'أكلات سريعة', titleEn: 'Fast Food', icon: 'fa-burger', order: 1 },
+                    { id: 'specialties', titleAr: 'أطباق مميزة', titleEn: 'Spécialités', icon: 'fa-utensils', order: 2 },
+                    { id: 'appetizers', titleAr: 'المقبلات', titleEn: 'Appetizers', icon: 'fa-bowl-food', order: 3 },
+                    { id: 'drinks', titleAr: 'المشروبات', titleEn: 'Drinks', icon: 'fa-mug-hot', order: 4 },
+                    { id: 'desserts', titleAr: 'الحلويات', titleEn: 'Desserts', icon: 'fa-cake-candles', order: 5 }
+                ],
+                items: [
+                    {
+                        id: 'ff1', categoryId: 'fastfood', order: 1,
+                        name: 'برجر سهرانين خاص',
+                        desc: 'لحم أنجوس مشوي، جبنة شيدر ذائبة، خس، طماطم وصوص خاص مع بطاطس.',
+                        price: 120, prepTime: '15-20 دقيقة', available: true, outOfStock: false,
+                        availableHours: 'طوال اليوم',
+                        img: 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=400&q=80',
+                        sizes: [
+                            { id: 'sz_reg', name: 'عادي', price: 120 },
+                            { id: 'sz_dbl', name: 'دبل', price: 160 }
+                        ],
+                        modifierGroupIds: ['mg_bread', 'mg_addons']
+                    },
+                    {
+                        id: 'ff2', categoryId: 'fastfood', order: 2,
+                        name: 'كلوب ساندوتش دجاج',
+                        desc: 'ثلاث طبقات توست محمص مع دجاج مدخن، جبنة، خس وطماطم مع بطاطس.',
+                        price: 140, prepTime: '12-15 دقيقة', available: true, outOfStock: false,
+                        availableHours: 'طوال اليوم',
+                        img: 'https://images.unsplash.com/photo-1528735602780-2552fd46c7af?auto=format&fit=crop&w=400&q=80',
+                        sizes: [], modifierGroupIds: []
+                    },
+                    {
+                        id: 'sp1', categoryId: 'specialties', order: 1,
+                        name: 'ستيك ريب آي مشوي',
+                        desc: 'قطعة ستيك فاخرة تقدم مع بطاطس بيوريه وصوص الفلفل الأسود.',
+                        price: 360, prepTime: '25-30 دقيقة', available: true, outOfStock: false,
+                        availableHours: 'من 1:00 م - 12:00 ص',
+                        img: 'https://images.unsplash.com/photo-1544025162-d76694265947?auto=format&fit=crop&w=400&q=80',
+                        sizes: [
+                            { id: 'sz_250', name: '250 جرام', price: 360 },
+                            { id: 'sz_350', name: '350 جرام', price: 450 }
+                        ],
+                        modifierGroupIds: []
+                    },
+                    {
+                        id: 'sp2', categoryId: 'specialties', order: 2,
+                        name: 'باستا ألفريدو بالدجاج',
+                        desc: 'مكرونة فيتوتشيني مع صوص الكريمة الغني وصدور دجاج مشوية وجبنة بارميزان.',
+                        price: 195, prepTime: '18-22 دقيقة', available: true, outOfStock: true,
+                        availableHours: 'طوال اليوم',
+                        img: 'https://images.unsplash.com/photo-1621996346565-e3d5d6281298?auto=format&fit=crop&w=400&q=80',
+                        sizes: [], modifierGroupIds: []
+                    },
+                    {
+                        id: 'ap1', categoryId: 'appetizers', order: 1,
+                        name: 'بطاطس بالجبنة والهلابينو',
+                        desc: 'بطاطس مقلية مقرمشة مغطاة بصوص الجبنة الشيدر الساخنة وفلفل الهلابينو.',
+                        price: 85, prepTime: '10 دقائق', available: true, outOfStock: false,
+                        availableHours: 'طوال اليوم',
+                        img: 'https://images.unsplash.com/photo-1573080496219-bb080dd4f877?auto=format&fit=crop&w=400&q=80',
+                        sizes: [], modifierGroupIds: []
+                    },
+                    {
+                        id: 'dr1', categoryId: 'drinks', order: 1,
+                        name: 'لاتيه إسباني بارد',
+                        desc: 'إسبريسو غني مع حليب بارد ولمسة حليب مكثف محلى.',
+                        price: 75, prepTime: '5-7 دقائق', available: true, outOfStock: false,
+                        availableHours: 'طوال اليوم',
+                        img: 'https://images.unsplash.com/photo-1461023058943-07fcbe16d735?auto=format&fit=crop&w=400&q=80',
+                        sizes: [
+                            { id: 'sz_sm', name: 'صغير', price: 65 },
+                            { id: 'sz_md', name: 'متوسط', price: 75 },
+                            { id: 'sz_lg', name: 'كبير', price: 90 }
+                        ],
+                        modifierGroupIds: ['mg_milk']
+                    },
+                    {
+                        id: 'dr2', categoryId: 'drinks', order: 2,
+                        name: 'موهيتو باشن فروت',
+                        desc: 'مزيج منعش من الباشن فروت، النعناع الطازج، الليمون والصودا.',
+                        price: 80, prepTime: '5 دقائق', available: true, outOfStock: false,
+                        availableHours: 'طوال اليوم',
+                        img: 'https://images.unsplash.com/photo-1551538827-9c037cb4f32a?auto=format&fit=crop&w=400&q=80',
+                        sizes: [], modifierGroupIds: []
+                    },
+                    {
+                        id: 'ds1', categoryId: 'desserts', order: 1,
+                        name: 'مولتن كيك شوكولاتة',
+                        desc: 'كيك شوكولاتة دافئ بحشوة غنية يقدم مع بولة آيس كريم فانيليا.',
+                        price: 120, prepTime: '12-15 دقيقة', available: true, outOfStock: false,
+                        availableHours: 'طوال اليوم',
+                        img: 'https://images.unsplash.com/photo-1624353365286-3f8d62daad51?auto=format&fit=crop&w=400&q=80',
+                        sizes: [], modifierGroupIds: []
+                    }
+                ],
+                tables: [
+                    { id: 't_1', number: '1', name: 'طاولة 1 (صالة داخلية)', seats: 2, status: 'available' },
+                    { id: 't_3', number: '3', name: 'طاولة 3 (VIP)', seats: 6, status: 'reserved' },
+                    { id: 't_7', number: '7', name: 'طاولة 7 (التراس)', seats: 4, status: 'occupied' },
+                    { id: 't_12', number: '12', name: 'طاولة 12 (الحديقة)', seats: 4, status: 'available' }
+                ],
+                orders: [
+                    {
+                        id: 'ORD-1001',
+                        tableId: 't_7',
+                        createdAt: nowTimeStr(),
+                        status: 'preparing',
+                        couponCode: null,
+                        batches: [
+                            {
+                                id: 'B-1',
+                                batchNumber: 1,
+                                sentAt: nowTimeStr(),
+                                status: 'preparing',
+                                items: [
+                                    {
+                                        cartItemId: 'ci_demo_1',
+                                        itemId: 'ff1',
+                                        name: 'برجر سهرانين خاص',
+                                        img: 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=400&q=80',
+                                        sizeName: 'دبل',
+                                        unitPrice: 175,
+                                        qty: 1,
+                                        modifiers: [{ name: 'خبز بريوش', price: 0 }, { name: 'جبنة شيدر إضافية', price: 15 }],
+                                        note: 'بدون بصل'
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ],
+                waiterCalls: []
+            };
+        }
+
+        function loadState() {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                if (!raw) return createDefaultState();
+                const parsed = JSON.parse(raw);
+                return { ...createDefaultState(), ...parsed };
+            } catch (e) {
+                return createDefaultState();
+            }
+        }
+
+        let appState = loadState();
+        let currentAdminTab = 'summary';
+
+        function saveState() {
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+            } catch (e) {
+                showToast('تعذر حفظ البيانات محلياً', 'fa-triangle-exclamation');
+            }
+            updateAdminBadge();
+        }
+
+        // مزامنة تلقائية بين التبويبات/النوافذ المفتوحة
+        window.addEventListener('storage', (e) => {
+            if (e.key === STORAGE_KEY) {
+                appState = loadState();
+                updateAdminBadge();
+                renderAdminTab(currentAdminTab);
+                showToast('تم تحديث البيانات من جلسة أخرى', 'fa-rotate');
+            }
+        });
+
+        // ============================================================
+        // === 2. حساب الأسعار والرسوم                              ===
+        // ============================================================
+        function calculateTotals(itemsArray, couponCode = null) {
+            const p = appState.settings.pricing;
+            const f = appState.settings.features;
+
+            const subtotal = itemsArray.reduce((sum, it) => sum + (Number(it.unitPrice) * Number(it.qty)), 0);
+
+            let discountAmount = 0;
+            let couponDiscount = 0;
+            if (f.discountEnabled && p.discountValue > 0) {
+                discountAmount += p.discountType === 'percent' ? (subtotal * p.discountValue / 100) : p.discountValue;
+            }
+            if (f.couponsEnabled && couponCode) {
+                const c = appState.settings.coupons.find(x => x.code.toUpperCase() === couponCode.toUpperCase() && x.active);
+                if (c) {
+                    couponDiscount = c.type === 'percent' ? (subtotal * c.value / 100) : c.value;
+                    discountAmount += couponDiscount;
+                }
+            }
+            discountAmount = Math.min(discountAmount, subtotal);
+            const afterDiscount = Math.max(0, subtotal - discountAmount);
+
+            const feeBase = p.discountScope === 'items' ? afterDiscount : subtotal;
+
+            let serviceFee = 0;
+            if (f.serviceFeeEnabled && subtotal > 0) {
+                serviceFee = p.serviceFeeType === 'percent'
+                    ? (feeBase * p.serviceFeeValue / 100)
+                    : p.serviceFeeValue;
+            }
+
+            let taxAmount = 0;
+            if (f.taxEnabled && subtotal > 0) {
+                const taxableBase = afterDiscount + (p.discountScope === 'order' ? serviceFee : 0);
+                if (p.taxInclusive) {
+                    taxAmount = taxableBase - (taxableBase / (1 + (p.taxPercent / 100)));
+                } else {
+                    taxAmount = taxableBase * (p.taxPercent / 100);
+                }
+            }
+
+            const grandTotal = afterDiscount + serviceFee + (p.taxInclusive ? 0 : taxAmount);
+
+            return {
+                subtotal: Math.round(subtotal),
+                discountAmount: Math.round(discountAmount),
+                couponDiscount: Math.round(couponDiscount),
+                serviceFee: Math.round(serviceFee),
+                taxAmount: Math.round(taxAmount),
+                taxInclusive: p.taxInclusive,
+                grandTotal: Math.round(grandTotal)
+            };
+        }
+
+        function getOpenOrderForTable(tableId) {
+            return appState.orders.find(o => o.tableId === tableId && o.status !== 'closed' && o.status !== 'cancelled') || null;
+        }
+
+        function flattenOrderItems(order) {
+            if (!order) return [];
+            return order.batches.reduce((acc, b) => acc.concat(b.items), []);
+        }
+
+        // ============================================================
+        // === 3. أدوات مساعدة للواجهة (Toast / Confirm / Escaping) ===
+        // ============================================================
+        let toastTimer;
+        function showToast(msg, icon = 'fa-circle-check') {
+            const box = document.getElementById('toastBox');
+            document.getElementById('toastMsg').textContent = msg;
+            document.getElementById('toastIcon').className = `fa-solid ${icon} text-gold text-base shrink-0`;
+            box.classList.remove('hidden');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => box.classList.add('hidden'), 3200);
+        }
+
+        let confirmCallback = null;
+        function askConfirm(title, message, onYes) {
+            document.getElementById('confirmDialogTitle').textContent = title;
+            document.getElementById('confirmDialogMsg').textContent = message;
+            confirmCallback = onYes;
+            document.getElementById('confirmDialogModal').classList.remove('hidden');
+        }
+        function closeConfirmDialog() {
+            document.getElementById('confirmDialogModal').classList.add('hidden');
+            confirmCallback = null;
+        }
+        document.getElementById('confirmDialogYesBtn').addEventListener('click', () => {
+            if (confirmCallback) confirmCallback();
+            closeConfirmDialog();
+        });
+
+        function esc(str) {
+            const div = document.createElement('div');
+            div.textContent = str == null ? '' : String(str);
+            return div.innerHTML;
+        }
+
+        function updateAdminBadge() {
+            const openCount = appState.orders.filter(o => o.status === 'new' || o.status === 'bill_requested').length;
+            const waiterCount = appState.waiterCalls.filter(c => c.status === 'pending').length;
+            const total = openCount + waiterCount;
+            const badge = document.getElementById('adminAlertBadge');
+            const countEl = document.getElementById('adminAlertCount');
+            if (total > 0) {
+                countEl.textContent = total;
+                badge.classList.remove('hidden');
+            } else {
+                badge.classList.add('hidden');
+            }
+        }
+
+        // ============================================================
+        // === 4. لوحة إدارة المطعم (Admin Dashboard)               ===
+        // ============================================================
+        function switchAdminTab(tab) {
+            currentAdminTab = tab;
+            document.querySelectorAll('.admin-tab-btn').forEach(btn => {
+                const isAct = btn.dataset.tab === tab;
+                if (tab === 'testing' && isAct) {
+                    btn.className = 'admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-red-600 text-white shadow';
+                } else if (isAct) {
+                    btn.className = 'admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-gold text-obsidian shadow';
+                } else if (btn.dataset.tab === 'testing') {
+                    btn.className = 'admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-red-500/35 text-red-300 hover:border-red-400';
+                } else {
+                    btn.className = 'admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-gold/25 text-neutral-300 hover:border-gold/60';
+                }
+            });
+            renderAdminTab(tab);
+        }
+
+        function renderAdminTab(tab) {
+            const container = document.getElementById('adminTabContent');
+            if (tab === 'summary') renderAdminSummary(container);
+            else if (tab === 'orders') renderAdminOrders(container);
+            else if (tab === 'menu') renderAdminMenu(container);
+            else if (tab === 'modifiers') renderAdminModifiers(container);
+            else if (tab === 'tables') renderAdminTables(container);
+            else if (tab === 'settings') renderAdminSettings(container);
+            else if (tab === 'testing') renderAdminTesting(container);
+        }
+
+        function renderAdminSummary(container) {
+            const openOrders = appState.orders.filter(o => o.status !== 'closed' && o.status !== 'cancelled');
+            const newOrders = openOrders.filter(o => o.status === 'new').length;
+            const prepOrders = openOrders.filter(o => o.status === 'preparing').length;
+            const billOrders = openOrders.filter(o => o.status === 'bill_requested').length;
+            const pendingCalls = appState.waiterCalls.filter(c => c.status === 'pending').length;
+            const totalValue = appState.orders
+                .filter(o => o.status !== 'cancelled')
+                .reduce((sum, o) => sum + calculateTotals(flattenOrderItems(o), o.couponCode).grandTotal, 0);
+
+            container.innerHTML = `
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-6">
+                    ${statCard('الطلبات المفتوحة', openOrders.length, 'fa-clipboard-list', 'text-gold-light')}
+                    ${statCard('طلبات جديدة', newOrders, 'fa-bell', 'text-blue-300')}
+                    ${statCard('قيد التحضير', prepOrders, 'fa-fire-burner', 'text-amber-300')}
+                    ${statCard('طلبات الفاتورة', billOrders, 'fa-receipt', 'text-emerald-300')}
+                    ${statCard('استدعاءات النادل', pendingCalls, 'fa-bell-concierge', 'text-red-300')}
+                    ${statCard('إجمالي قيمة الطلبات', `${totalValue} ج.م`, 'fa-coins', 'text-gold')}
+                </div>
+                <div class="p-4 rounded-2xl bg-obsidian/70 border border-gold/25 text-xs text-neutral-300 leading-relaxed">
+                    <h4 class="font-bold text-gold-light mb-1.5"><i class="fa-solid fa-circle-info ml-1"></i>حول لوحة الإدارة المستقلة</h4>
+                    تم عزل وتشغيل لوحة الإدارة بنجاح. كل التغييرات تُحفظ محلياً في <code class="text-gold-light">LocalStorage</code> وتُزامن تلقائياً مع أي نافذة أخرى مفتوحة على نفس المتصفح.
+                </div>
+            `;
+        }
+
+        function statCard(title, value, icon, colorClass) {
+            return `
+                <div class="p-4 rounded-2xl bg-obsidian/80 border border-gold/25 flex items-center justify-between">
+                    <div>
+                        <div class="text-[11px] text-neutral-400">${title}</div>
+                        <div class="text-xl font-extrabold ${colorClass} mt-1">${value}</div>
+                    </div>
+                    <i class="fa-solid ${icon} text-2xl opacity-30 ${colorClass}"></i>
+                </div>
+            `;
+        }
+
+        function renderAdminOrders(container) {
+            const pendingCalls = appState.waiterCalls.filter(c => c.status === 'pending');
+            let html = '';
+
+            if (pendingCalls.length > 0) {
+                html += `
+                    <div class="mb-6 space-y-2">
+                        <h3 class="text-sm font-bold text-red-300 flex items-center gap-2"><i class="fa-solid fa-bell-concierge"></i>استدعاءات النادل النشطة (${pendingCalls.length})</h3>
+                        <div class="grid sm:grid-cols-2 gap-2">
+                            ${pendingCalls.map(c => `
+                                <div class="p-3 rounded-2xl bg-red-500/10 border border-red-500/40 flex items-center justify-between gap-2 text-xs">
+                                    <div>
+                                        <strong class="text-white">${esc(c.tableName)}</strong> — <span class="text-red-200">${esc(c.reason)}</span>
+                                        <div class="text-[10px] text-neutral-400 mt-0.5">${esc(c.note || 'بدون ملاحظات')} • ${c.createdAt}</div>
+                                    </div>
+                                    <button onclick="resolveWaiterCall('${esc(c.id)}')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]">تمت الاستجابة</button>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+            }
+
+            html += `<h3 class="text-sm font-bold text-gold-light mb-3">الطلبات المفتوحة والسابقة (${appState.orders.length})</h3>`;
+            if (appState.orders.length === 0) {
+                html += `<div class="text-center py-10 text-neutral-400 text-xs">لا توجد طلبات حتى الآن.</div>`;
+            } else {
+                html += `<div class="space-y-4">` + appState.orders.map(o => {
+                    const tbl = appState.tables.find(t => t.id === o.tableId);
+                    const totals = calculateTotals(flattenOrderItems(o), o.couponCode);
+                    return `
+                        <div class="p-4 rounded-2xl bg-obsidian/85 border border-gold/30 space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gold/15 pb-3">
+                                <div>
+                                    <span class="font-extrabold text-gold-gradient text-sm">${o.id}</span>
+                                    <span class="text-xs text-white font-bold mr-2">${esc(tbl?.name || 'طاولة')}</span>
+                                    <span class="text-[11px] text-neutral-400 mr-2">${o.createdAt}</span>
+                                </div>
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="text-xs font-extrabold text-gold-light bg-gold/10 px-2.5 py-1 rounded-lg">${totals.grandTotal} ج.م</span>
+                                    <select onchange="updateOrderStatus('${esc(o.id)}', this.value)" class="bg-charcoal border border-gold/40 rounded-xl px-2.5 py-1 text-xs font-bold text-white outline-none">
+                                        ${ORDER_STATUSES.map(s => `<option value="${s.key}" ${o.status === s.key ? 'selected' : ''}>${s.label}</option>`).join('')}
+                                    </select>
+                                    ${o.status === 'bill_requested' ? `<button onclick="reopenOrder('${esc(o.id)}')" class="px-2.5 py-1 rounded-xl bg-amber-600/30 border border-amber-500/50 text-amber-200 text-[11px] font-bold">إعادة فتح</button>` : ''}
+                                    ${o.status !== 'closed' ? `<button onclick="closeOrder('${esc(o.id)}')" class="px-2.5 py-1 rounded-xl bg-emerald-600/30 border border-emerald-500/50 text-emerald-200 text-[11px] font-bold">إغلاق الطلب</button>` : ''}
+                                </div>
+                            </div>
+
+                            <div class="space-y-2">
+                                ${o.batches.map(b => `
+                                    <div class="p-2.5 rounded-xl bg-charcoal/90 border border-gold/15 text-xs space-y-1.5">
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <span class="font-bold text-gold-light">الدفعة #${b.batchNumber} (${b.sentAt})</span>
+                                            <select onchange="updateBatchStatus('${esc(o.id)}','${esc(b.id)}', this.value)" class="bg-obsidian border border-gold/30 rounded-lg px-2 py-0.5 text-[11px] text-neutral-200 outline-none">
+                                                ${ORDER_STATUSES.slice(0, 5).map(s => `<option value="${s.key}" ${b.status === s.key ? 'selected' : ''}>${s.label}</option>`).join('')}
+                                            </select>
+                                        </div>
+                                        ${b.items.map(it => `
+                                            <div class="flex justify-between text-[11px] text-neutral-300">
+                                                <span>${esc(it.name)} ${it.sizeName ? `(${esc(it.sizeName)})` : ''} × ${it.qty} ${it.note ? `<em class="text-amber-300">- ${esc(it.note)}</em>` : ''}</span>
+                                                <span class="text-gold-light">${it.unitPrice * it.qty} ج.م</span>
+                                            </div>
+                                        `).join('')}
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                    `;
+                }).join('') + `</div>`;
+            }
+            container.innerHTML = html;
+        }
+
+        function resolveWaiterCall(id) {
+            const c = appState.waiterCalls.find(x => x.id === id);
+            if (c) c.status = 'resolved';
+            saveState();
+            renderAdminOrders(document.getElementById('adminTabContent'));
+            showToast('تم إغلاق استدعاء النادل');
+        }
+
+        function updateOrderStatus(orderId, status) {
+            const o = appState.orders.find(x => x.id === orderId);
+            if (o) {
+                o.status = status;
+                saveState();
+                renderAdminOrders(document.getElementById('adminTabContent'));
+                showToast(`تم تغيير حالة الطلب ${orderId} إلى "${getStatusMeta(status).label}"`);
+            }
+        }
+
+        function updateBatchStatus(orderId, batchId, status) {
+            const o = appState.orders.find(x => x.id === orderId);
+            const b = o?.batches.find(x => x.id === batchId);
+            if (b) {
+                b.status = status;
+                saveState();
+                showToast('تم تحديث حالة الدفعة');
+            }
+        }
+
+        function reopenOrder(orderId) {
+            updateOrderStatus(orderId, 'preparing');
+        }
+
+        function closeOrder(orderId) {
+            const o = appState.orders.find(x => x.id === orderId);
+            if (!o) return;
+            askConfirm('إغلاق الطلب', `هل تريد إغلاق الطلب ${orderId} وتفريغ الطاولة؟`, () => {
+                o.status = 'closed';
+                const tbl = appState.tables.find(t => t.id === o.tableId);
+                if (tbl) tbl.status = 'available';
+                saveState();
+                renderAdminOrders(document.getElementById('adminTabContent'));
+                showToast(`تم إغلاق الطلب ${orderId}`);
+            });
+        }
+
+        function renderAdminMenu(container) {
+            container.innerHTML = `
+                <div class="grid lg:grid-cols-2 gap-6">
+                    <!-- إدارة الأقسام -->
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                            <h3 class="text-sm font-bold text-gold-light">الأقسام (${appState.categories.length})</h3>
+                            <button onclick="adminAddCategory()" class="px-3 py-1.5 rounded-xl bg-gold text-obsidian text-xs font-bold">+ إضافة قسم</button>
+                        </div>
+                        <div class="space-y-2">
+                            ${[...appState.categories].sort((a,b) => a.order - b.order).map(cat => `
+                                <div class="p-3 rounded-2xl bg-obsidian/80 border border-gold/25 flex items-center justify-between gap-2 text-xs">
+                                    <div>
+                                        <i class="fa-solid ${esc(cat.icon)} text-gold ml-2"></i>
+                                        <strong class="text-white">${esc(cat.titleAr)}</strong>
+                                        <span class="text-neutral-400 mr-1">(${esc(cat.titleEn)})</span>
+                                    </div>
+                                    <div class="flex items-center gap-1.5">
+                                        <button onclick="adminDeleteCategory('${esc(cat.id)}')" class="px-2 py-1 rounded-lg bg-red-500/15 text-red-300 hover:bg-red-500/30">حذف</button>
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+
+                    <!-- إدارة الأصناف -->
+                    <div class="space-y-3">
+                        <div class="flex items-center justify-between">
+                            <h3 class="text-sm font-bold text-gold-light">الأصناف (${appState.items.length})</h3>
+                            <button onclick="adminAddItem()" class="px-3 py-1.5 rounded-xl bg-gold text-obsidian text-xs font-bold">+ إضافة صنف</button>
+                        </div>
+                        <div class="space-y-2 max-h-[540px] overflow-y-auto pl-1">
+                            ${appState.items.map(it => `
+                                <div class="p-3 rounded-2xl bg-obsidian/80 border border-gold/25 flex items-center justify-between gap-2 text-xs">
+                                    <div class="flex items-center gap-2.5 min-w-0">
+                                        <img src="${esc(it.img)}" onerror="this.src='https://placehold.co/80x80/121212/D4AF37?text=Q'" class="w-11 h-11 rounded-lg object-cover shrink-0">
+                                        <div class="min-w-0">
+                                            <div class="font-bold text-white truncate">${esc(it.name)}</div>
+                                            <div class="text-[11px] text-gold-light">${it.price} ج.م</div>
+                                        </div>
+                                    </div>
+                                    <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                                        <button onclick="toggleItemFlag('${esc(it.id)}','available')" class="px-2 py-1 rounded-lg text-[10px] font-bold ${it.available ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}">${it.available ? 'متاح' : 'موقوف'}</button>
+                                        <button onclick="toggleItemFlag('${esc(it.id)}','outOfStock')" class="px-2 py-1 rounded-lg text-[10px] font-bold ${it.outOfStock ? 'bg-red-500/20 text-red-300' : 'bg-white/10 text-neutral-300'}">${it.outOfStock ? 'نافد' : 'متوفر'}</button>
+                                        <button onclick="adminDeleteItem('${esc(it.id)}')" class="px-2 py-1 rounded-lg bg-red-500/15 text-red-300"><i class="fa-solid fa-trash-can"></i></button>
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function toggleItemFlag(itemId, flag) {
+            const it = appState.items.find(x => x.id === itemId);
+            if (!it) return;
+            it[flag] = !it[flag];
+            saveState();
+            renderAdminMenu(document.getElementById('adminTabContent'));
+            showToast('تم تحديث حالة الصنف');
+        }
+
+        function adminAddCategory() {
+            const nameAr = `قسم جديد ${appState.categories.length + 1}`;
+            appState.categories.push({ id: uid('cat'), titleAr: nameAr, titleEn: 'New Section', icon: 'fa-star', order: appState.categories.length + 1 });
+            saveState();
+            renderAdminMenu(document.getElementById('adminTabContent'));
+            showToast('تمت إضافة قسم جديد');
+        }
+
+        function adminDeleteCategory(id) {
+            askConfirm('حذف القسم', 'هل أنت متأكد من حذف هذا القسم؟', () => {
+                appState.categories = appState.categories.filter(c => c.id !== id);
+                saveState();
+                renderAdminMenu(document.getElementById('adminTabContent'));
+                showToast('تم حذف القسم');
+            });
+        }
+
+        function adminAddItem() {
+            const firstCat = appState.categories[0]?.id;
+            if (!firstCat) return;
+            appState.items.unshift({
+                id: uid('it'), categoryId: firstCat, order: 0,
+                name: 'صنف تجريبي جديد', desc: 'وصف الصنف التجريبي الجديد المضاف من لوحة الإدارة.',
+                price: 95, prepTime: '10 دقائق', available: true, outOfStock: false, availableHours: 'طوال اليوم',
+                img: 'https://images.unsplash.com/photo-1504674900247-0877df9cc836?auto=format&fit=crop&w=400&q=80',
+                sizes: [], modifierGroupIds: []
+            });
+            saveState();
+            renderAdminMenu(document.getElementById('adminTabContent'));
+            showToast('تمت إضافة صنف جديد للمنيو');
+        }
+
+        function adminDeleteItem(id) {
+            askConfirm('حذف الصنف', 'هل أنت متأكد من حذف هذا الصنف نهائياً؟', () => {
+                appState.items = appState.items.filter(i => i.id !== id);
+                saveState();
+                renderAdminMenu(document.getElementById('adminTabContent'));
+                showToast('تم حذف الصنف');
+            });
+        }
+
+        function renderAdminModifiers(container) {
+            container.innerHTML = `
+                <div class="flex items-center justify-between mb-4">
+                    <h3 class="text-sm font-bold text-gold-light">مجموعات الاختيارات والإضافات القابلة لإعادة الاستخدام</h3>
+                    <span class="text-[11px] text-neutral-400">يمكن تفعيل أو تعطيل أي مجموعة فوراً</span>
+                </div>
+                <div class="grid md:grid-cols-2 gap-4">
+                    ${appState.modifierGroups.map(g => `
+                        <div class="p-4 rounded-2xl bg-obsidian/85 border border-gold/25 space-y-2.5">
+                            <div class="flex items-center justify-between">
+                                <div>
+                                    <h4 class="font-bold text-white text-sm">${esc(g.name)}</h4>
+                                    <span class="text-[10px] text-neutral-400">${g.required ? 'إجباري' : 'اختياري'} • الحد: ${g.min} - ${g.max}</span>
+                                </div>
+                                <button onclick="toggleModifierGroup('${esc(g.id)}')" class="px-3 py-1 rounded-xl text-[11px] font-bold ${g.active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}">${g.active ? 'مفعّلة' : 'معطّلة'}</button>
+                            </div>
+                            <div class="space-y-1 text-xs border-t border-white/10 pt-2">
+                                ${g.options.map(o => `<div class="flex justify-between text-neutral-300"><span>${esc(o.name)}</span><span class="text-gold-light">${o.price > 0 ? `+${o.price} ج.م` : 'مجاني'}</span></div>`).join('')}
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+            `;
+        }
+
+        function toggleModifierGroup(id) {
+            const g = appState.modifierGroups.find(x => x.id === id);
+            if (g) g.active = !g.active;
+            saveState();
+            renderAdminModifiers(document.getElementById('adminTabContent'));
+            showToast('تم تحديث حالة المجموعة');
+        }
+
+        function renderAdminTables(container) {
+            container.innerHTML = `
+                <div class="flex items-center justify-between mb-4">
+                    <h3 class="text-sm font-bold text-gold-light">إدارة الطاولات ومحاكاة QR (${appState.tables.length})</h3>
+                    <button onclick="adminAddTable()" class="px-3 py-1.5 rounded-xl bg-gold text-obsidian text-xs font-bold">+ إضافة طاولة</button>
+                </div>
+                <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    ${appState.tables.map(t => {
+                        const openOrder = getOpenOrderForTable(t.id);
+                        const stMap = { available: ['متاحة', 'text-emerald-300 bg-emerald-500/15'], occupied: ['مشغولة', 'text-amber-300 bg-amber-500/15'], reserved: ['محجوزة', 'text-blue-300 bg-blue-500/15'] };
+                        const st = stMap[t.status] || stMap.available;
+                        return `
+                            <div class="p-4 rounded-2xl bg-obsidian/85 border border-gold/25 space-y-3">
+                                <div class="flex items-center justify-between">
+                                    <div>
+                                        <div class="font-bold text-white text-sm">${esc(t.name)}</div>
+                                        <div class="text-[11px] text-neutral-400">عدد المقاعد: ${t.seats}</div>
+                                    </div>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${st[1]}">${st[0]}</span>
+                                </div>
+                                <div class="text-[11px] text-neutral-300">
+                                    الطلب المفتوح: ${openOrder ? `<strong class="text-gold-light">${openOrder.id}</strong>` : '<span class="text-neutral-500">لا يوجد</span>'}
+                                </div>
+                                <div class="flex gap-2">
+                                    <button onclick="openSharedSessionTab('${esc(t.number)}')" class="flex-1 py-2 rounded-xl bg-gold/15 border border-gold/40 text-gold-light text-[11px] font-bold hover:bg-gold/25">
+                                        <i class="fa-solid fa-qrcode ml-1"></i>فتح رابط QR الطاولة
+                                    </button>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+        }
+
+        function adminAddTable() {
+            const num = String(Math.floor(15 + Math.random() * 50));
+            appState.tables.push({ id: uid('t'), number: num, name: `طاولة ${num} (جديدة)`, seats: 4, status: 'available' });
+            saveState();
+            renderAdminTables(document.getElementById('adminTabContent'));
+            showToast(`تمت إضافة طاولة ${num}`);
+        }
+
+        function openSharedSessionTab(tableNumber) {
+            const url = `${window.location.origin}${window.location.pathname}?table=${encodeURIComponent(tableNumber)}`;
+            window.open(url, '_blank');
+            showToast(`تم فتح رابط الطاولة ${tableNumber} في تبويب جديد`);
+        }
+
+        function renderAdminSettings(container) {
+            const s = appState.settings;
+            const f = s.features;
+            const p = s.pricing;
+
+            const featureLabels = [
+                ['serviceFeeEnabled', 'رسوم الخدمة'],
+                ['taxEnabled', 'ضريبة القيمة المضافة'],
+                ['discountEnabled', 'الخصومات المباشرة'],
+                ['couponsEnabled', 'كوبونات الخصم'],
+                ['addonsEnabled', 'إضافات الأصناف'],
+                ['sizesEnabled', 'أحجام الأصناف'],
+                ['notesEnabled', 'ملاحظات الأصناف'],
+                ['callWaiterEnabled', 'زر استدعاء النادل'],
+                ['requestBillEnabled', 'زر طلب الفاتورة'],
+                ['showOrderStatusToCustomer', 'إظهار حالة الطلب للعميل'],
+                ['showPrepTime', 'إظهار وقت التحضير المتوقع'],
+                ['showFeeBreakdownToCustomer', 'إظهار تفاصيل الرسوم للعميل'],
+                ['minOrderEnabled', 'تحديد حد أدنى للطلب'],
+                ['itemAvailabilityTimeEnabled', 'إظهار أوقات توفر الأصناف']
+            ];
+
+            container.innerHTML = `
+                <div class="grid lg:grid-cols-2 gap-6">
+                    <div class="p-4 rounded-2xl bg-obsidian/80 border border-gold/25 space-y-3">
+                        <h3 class="text-sm font-bold text-gold-light border-b border-gold/15 pb-2">الخدمات الاختيارية (تفعيل / تعطيل فوري)</h3>
+                        <div class="grid sm:grid-cols-2 gap-2.5">
+                            ${featureLabels.map(([key, label]) => `
+                                <label class="flex items-center justify-between p-2.5 rounded-xl bg-charcoal border border-gold/15 cursor-pointer text-xs">
+                                    <span class="text-neutral-200">${label}</span>
+                                    <input type="checkbox" ${f[key] ? 'checked' : ''} onchange="toggleFeature('${key}', this.checked)" class="accent-amber-400 w-4 h-4">
+                                </label>
+                            `).join('')}
+                        </div>
+                    </div>
+
+                    <div class="p-4 rounded-2xl bg-obsidian/80 border border-gold/25 space-y-4 text-xs">
+                        <h3 class="text-sm font-bold text-gold-light border-b border-gold/15 pb-2">إعدادات المطعم والأسعار والضرائب</h3>
+
+                        <label class="flex items-center justify-between p-2.5 rounded-xl bg-charcoal border border-gold/20">
+                            <span class="font-bold text-white">حالة المطعم (مفتوح لاستقبال الطلبات)</span>
+                            <input type="checkbox" ${s.isOpen ? 'checked' : ''} onchange="appState.settings.isOpen = this.checked; saveState(); showToast('تم تحديث حالة المطعم');" class="accent-emerald-400 w-4 h-4">
+                        </label>
+
+                        <div class="grid grid-cols-2 gap-3">
+                            <div>
+                                <label class="text-neutral-400 block mb-1">نوع رسوم الخدمة</label>
+                                <select onchange="updatePricing('serviceFeeType', this.value)" class="w-full bg-charcoal border border-gold/30 rounded-xl p-2 text-white">
+                                    <option value="percent" ${p.serviceFeeType === 'percent' ? 'selected' : ''}>نسبة مئوية (%)</option>
+                                    <option value="fixed" ${p.serviceFeeType === 'fixed' ? 'selected' : ''}>مبلغ ثابت (ج.م)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="text-neutral-400 block mb-1">قيمة رسوم الخدمة</label>
+                                <input type="number" value="${p.serviceFeeValue}" onchange="updatePricing('serviceFeeValue', Number(this.value))" class="w-full bg-charcoal border border-gold/30 rounded-xl p-2 text-white">
+                            </div>
+                            <div>
+                                <label class="text-neutral-400 block mb-1">نسبة الضريبة (%)</label>
+                                <input type="number" value="${p.taxPercent}" onchange="updatePricing('taxPercent', Number(this.value))" class="w-full bg-charcoal border border-gold/30 rounded-xl p-2 text-white">
+                            </div>
+                            <div>
+                                <label class="text-neutral-400 block mb-1">طريقة الضريبة</label>
+                                <select onchange="updatePricing('taxInclusive', this.value === 'true')" class="w-full bg-charcoal border border-gold/30 rounded-xl p-2 text-white">
+                                    <option value="false" ${!p.taxInclusive ? 'selected' : ''}>مضافة على الحساب</option>
+                                    <option value="true" ${p.taxInclusive ? 'selected' : ''}>مضمنة داخل السعر</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="text-neutral-400 block mb-1">خصم مباشر (%)</label>
+                                <input type="number" value="${p.discountValue}" onchange="updatePricing('discountValue', Number(this.value))" class="w-full bg-charcoal border border-gold/30 rounded-xl p-2 text-white">
+                            </div>
+                            <div>
+                                <label class="text-neutral-400 block mb-1">الحد الأدنى للطلب (ج.م)</label>
+                                <input type="number" value="${p.minOrderAmount}" onchange="updatePricing('minOrderAmount', Number(this.value))" class="w-full bg-charcoal border border-gold/30 rounded-xl p-2 text-white">
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="text-neutral-400 block mb-1">سلوك النظام بعد طلب الفاتورة</label>
+                            <select onchange="appState.settings.afterBillPolicy = this.value; saveState(); showToast('تم تحديث سياسة ما بعد الفاتورة');" class="w-full bg-charcoal border border-gold/30 rounded-xl p-2 text-white">
+                                <option value="block" ${s.afterBillPolicy === 'block' ? 'selected' : ''}>منع إضافة أصناف جديدة (افتراضي)</option>
+                                <option value="warn_allow" ${s.afterBillPolicy === 'warn_allow' ? 'selected' : ''}>السماح بالإضافة مع تنبيه</option>
+                                <option value="reopen_required" ${s.afterBillPolicy === 'reopen_required' ? 'selected' : ''}>يتطلب إعادة فتح من المطعم</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function toggleFeature(key, val) {
+            appState.settings.features[key] = val;
+            saveState();
+            showToast('تم تحديث إعداد الخدمة');
+        }
+
+        function updatePricing(key, val) {
+            appState.settings.pricing[key] = val;
+            saveState();
+            showToast('تم تحديث إعدادات الحسابات');
+        }
+
+        function renderAdminTesting(container) {
+            container.innerHTML = `
+                <div class="max-w-2xl space-y-4">
+                    <div class="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-200">
+                        <strong>وضع الاختبار والمحاكاة:</strong> استخدم الأزرار التالية لإنشاء طلبات واستدعاءات تجريبية أو إعادة ضبط النموذج بالكامل إلى البيانات الافتراضية.
+                    </div>
+                    <div class="grid sm:grid-cols-2 gap-3">
+                        <button onclick="simCreateOrder('t_1')" class="p-3.5 rounded-2xl bg-charcoal border border-gold/35 text-gold-light text-xs font-bold hover:bg-gold/15">
+                            <i class="fa-solid fa-plus ml-1"></i>محاكاة طلب جديد على طاولة 1
+                        </button>
+                        <button onclick="simWaiterCall()" class="p-3.5 rounded-2xl bg-charcoal border border-gold/35 text-gold-light text-xs font-bold hover:bg-gold/15">
+                            <i class="fa-solid fa-bell-concierge ml-1"></i>محاكاة استدعاء نادل لطاولة 3
+                        </button>
+                        <button onclick="openSharedSessionTab('7')" class="p-3.5 rounded-2xl bg-charcoal border border-gold/35 text-gold-light text-xs font-bold hover:bg-gold/15">
+                            <i class="fa-solid fa-users ml-1"></i>فتح جلسة عميل ثانية لطاولة 7
+                        </button>
+                        <button onclick="resetAllDemoData()" class="p-3.5 rounded-2xl bg-red-600/20 border border-red-500/50 text-red-300 text-xs font-bold hover:bg-red-600/35">
+                            <i class="fa-solid fa-rotate-left ml-1"></i>إعادة ضبط جميع البيانات التجريبية
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        function simCreateOrder(tableId) {
+            const it = appState.items[0];
+            if (!it) return;
+            appState.orders.unshift({
+                id: `ORD-${Math.floor(1000 + Math.random() * 9000)}`,
+                tableId,
+                createdAt: nowTimeStr(),
+                status: 'new',
+                couponCode: null,
+                batches: [{
+                    id: uid('B'), batchNumber: 1, sentAt: nowTimeStr(), status: 'new',
+                    items: [{ cartItemId: uid('ci'), itemId: it.id, name: it.name, img: it.img, sizeName: null, unitPrice: it.price, qty: 2, modifiers: [], note: 'طلب محاكاة' }]
+                }]
+            });
+            saveState();
+            showToast('تم إنشاء طلب تجريبي جديد');
+        }
+
+        function simWaiterCall() {
+            appState.waiterCalls.unshift({
+                id: uid('wc'), tableId: 't_3', tableName: 'طاولة 3 (VIP)', reason: 'طلب إضافي', note: 'محاكاة من وضع الاختبار', createdAt: nowTimeStr(), status: 'pending'
+            });
+            saveState();
+            showToast('تم إنشاء استدعاء نادل تجريبي');
+        }
+
+        function resetAllDemoData() {
+            askConfirm('إعادة ضبط النموذج', 'سيتم حذف جميع الطلبات والتعديلات الحالية والعودة إلى البيانات الافتراضية لـ QREZA Menu. هل أنت متأكد؟', () => {
+                localStorage.removeItem(STORAGE_KEY);
+                appState = createDefaultState();
+                saveState();
+                renderAdminTab(currentAdminTab);
+                showToast('تمت إعادة ضبط النموذج إلى البيانات الافتراضية');
+            });
+        }
+
+        // التهيئة الأولية
+        window.addEventListener('DOMContentLoaded', () => {
+            updateAdminBadge();
+            renderAdminTab(currentAdminTab);
+        });
+    </script>
+</body>
+</html>

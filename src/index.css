@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+@theme {
+  --font-cairo: 'Cairo', sans-serif;
+  --font-amiri: 'Amiri', serif;
+  --font-playfair: 'Playfair Display', serif;
+  --color-obsidian: #0A0A0A;
+  --color-charcoal: #121212;
+  --color-slatePanel: #16161A;
+  --color-gold-light: #F4DF8F;
+  --color-gold: #D4AF37;
+  --color-gold-dark: #9C7B16;
+}
+
+@layer base {
+  body {
+    font-family: 'Cairo', sans-serif;
+    background-color: #070707;
+    color: #F5F5F5;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+.marble-bg {
+  background-color: #080808;
+  background-image:
+    radial-gradient(circle at 20% 20%, rgba(212, 175, 55, 0.08) 0%, transparent 45%),
+    radial-gradient(circle at 80% 80%, rgba(212, 175, 55, 0.06) 0%, transparent 45%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.02) 0%, transparent 50%, rgba(255, 255, 255, 0.015) 100%);
+}
+
+.text-gold-gradient {
+  background: linear-gradient(135deg, #F4DF8F 0%, #D4AF37 50%, #AA820A 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
