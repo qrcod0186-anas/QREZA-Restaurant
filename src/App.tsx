@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { Toast } from './components/Toast';
 import { MenuTab } from './components/tabs/MenuTab';
@@ -9,11 +10,17 @@ import { SummaryTab } from './components/tabs/SummaryTab';
 import { TablesTab } from './components/tabs/TablesTab';
 import { TestingTab } from './components/tabs/TestingTab';
 import {
-  STORAGE_KEY,
+  INVOICES_STORAGE_KEY,
+  LEGACY_STORAGE_KEY,
+  SETTINGS_STORAGE_KEY,
   createDefaultState,
   getStatusMeta,
+  loadInvoicesSlice,
+  loadSettingsSlice,
   loadState,
   nowTimeStr,
+  persistInvoicesSlice,
+  persistSettingsSlice,
   persistState,
   uid,
 } from './constants/adminData';
@@ -25,6 +32,16 @@ import type {
   OrderStatusKey,
   PricingSettings,
 } from './types/admin';
+import {
+  calculateTotals,
+  closeTableInvoice,
+  flattenOrderItems,
+  getActiveInvoices,
+  getUnprocessedBatches,
+  processBatch,
+  submitBatchToTable,
+} from './utils/invoiceEngine';
+import type { SubmitBatchPayload } from './utils/invoiceEngine';
 
 interface TabConfig {
   key: AdminTabKey;
@@ -52,12 +69,24 @@ interface ConfirmState {
   open: boolean;
   title: string;
   message: string;
+  details?: ReactNode;
+  confirmLabel?: string;
   onConfirm: (() => void) | null;
 }
 
 export default function App() {
-  const [appState, setAppState] = useState<AppState>(() => loadState());
+  const initialLoadRef = useRef<ReturnType<typeof loadState> | null>(null);
+  if (initialLoadRef.current === null) {
+    initialLoadRef.current = loadState();
+  }
+
+  const [appState, setAppState] = useState<AppState>(() => initialLoadRef.current!.state);
+  const stateRef = useRef<AppState>(appState);
+  stateRef.current = appState;
+
   const [currentAdminTab, setCurrentAdminTab] = useState<AdminTabKey>('summary');
+  const [lastSubmittedPayload, setLastSubmittedPayload] =
+    useState<SubmitBatchPayload | null>(null);
   const [toast, setToast] = useState<ToastState>({
     visible: false,
     message: '',
@@ -79,7 +108,7 @@ export default function App() {
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToast((prev) => ({ ...prev, visible: false }));
-    }, 3200);
+    }, 3600);
   }, []);
 
   useEffect(() => {
@@ -90,26 +119,94 @@ export default function App() {
     };
   }, []);
 
-  const commitState = useCallback(
-    (updater: (prev: AppState) => AppState) => {
-      setAppState((prev) => {
-        const next = updater(prev);
-        const saved = persistState(next);
-        if (!saved) {
-          showToast('تعذر حفظ البيانات محلياً', 'fa-triangle-exclamation');
-        }
-        return next;
-      });
+  // إظهار تنبيه عند الترقية من الإصدار القديم أو عند تلف أحد أقسام التخزين
+  useEffect(() => {
+    const boot = initialLoadRef.current;
+    if (!boot) return;
+    if (boot.warnings.length > 0) {
+      showToast(boot.warnings[0], 'fa-triangle-exclamation');
+    } else if (boot.migratedFromLegacy) {
+      showToast('تمت ترقية البيانات السابقة إلى نظام الفواتير والدفعات (v2)', 'fa-rotate');
+    }
+  }, [showToast]);
+
+  const applySettingsUpdate = useCallback(
+    (updater: (prev: AppState) => AppState): boolean => {
+      const next = updater(stateRef.current);
+      stateRef.current = next;
+      setAppState(next);
+      const saved = persistSettingsSlice(next);
+      if (!saved.ok) {
+        showToast(
+          saved.error || 'تعذر حفظ إعدادات المطعم في LocalStorage',
+          'fa-triangle-exclamation',
+        );
+        return false;
+      }
+      return true;
     },
     [showToast],
   );
 
-  // مزامنة تلقائية بين التبويبات/النوافذ المفتوحة
+  const applyInvoicesUpdate = useCallback(
+    (updater: (prev: AppState) => AppState): boolean => {
+      const next = updater(stateRef.current);
+      stateRef.current = next;
+      setAppState(next);
+      const saved = persistInvoicesSlice(next);
+      if (!saved.ok) {
+        showToast(
+          saved.error || 'تعذر حفظ بيانات الفواتير والدفعات في LocalStorage',
+          'fa-triangle-exclamation',
+        );
+        return false;
+      }
+      return true;
+    },
+    [showToast],
+  );
+
+  const applyFullState = useCallback(
+    (next: AppState, mode: 'settings' | 'invoices' | 'both'): boolean => {
+      stateRef.current = next;
+      setAppState(next);
+      const res =
+        mode === 'settings'
+          ? persistSettingsSlice(next)
+          : mode === 'invoices'
+            ? persistInvoicesSlice(next)
+            : persistState(next);
+      if (!res.ok) {
+        showToast(
+          res.error || 'تعذر حفظ البيانات محلياً في LocalStorage',
+          'fa-triangle-exclamation',
+        );
+        return false;
+      }
+      return true;
+    },
+    [showToast],
+  );
+
+  // مزامنة تلقائية بين تبويبات المتصفح لكل قسم تخزين باستقلالية
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY) {
-        setAppState(loadState());
-        showToast('تم تحديث البيانات من جلسة أخرى', 'fa-rotate');
+      if (e.key === SETTINGS_STORAGE_KEY) {
+        const res = loadSettingsSlice(stateRef.current);
+        if (res.ok) {
+          const merged: AppState = { ...stateRef.current, ...res.slice };
+          stateRef.current = merged;
+          setAppState(merged);
+          showToast('تم تحديث إعدادات المطعم والمنيو من جلسة أخرى', 'fa-rotate');
+        }
+      } else if (e.key === INVOICES_STORAGE_KEY) {
+        const res = loadInvoicesSlice(stateRef.current);
+        if (res.ok) {
+          const merged: AppState = { ...stateRef.current, ...res.slice };
+          stateRef.current = merged;
+          setAppState(merged);
+          showToast('تم تحديث الفواتير والدفعات من جلسة أخرى', 'fa-rotate');
+        }
       }
     };
     window.addEventListener('storage', handleStorage);
@@ -117,14 +214,32 @@ export default function App() {
   }, [showToast]);
 
   const askConfirm = useCallback(
-    (title: string, message: string, onConfirm: () => void) => {
-      setConfirmState({ open: true, title, message, onConfirm });
+    (
+      title: string,
+      message: string,
+      onConfirm: () => void,
+      options?: { details?: ReactNode; confirmLabel?: string },
+    ) => {
+      setConfirmState({
+        open: true,
+        title,
+        message,
+        details: options?.details,
+        confirmLabel: options?.confirmLabel,
+        onConfirm,
+      });
     },
     [],
   );
 
   const closeConfirmDialog = useCallback(() => {
-    setConfirmState((prev) => ({ ...prev, open: false, onConfirm: null }));
+    setConfirmState((prev) => ({
+      ...prev,
+      open: false,
+      details: undefined,
+      confirmLabel: undefined,
+      onConfirm: null,
+    }));
   }, []);
 
   const handleConfirmYes = useCallback(() => {
@@ -134,19 +249,24 @@ export default function App() {
     closeConfirmDialog();
   }, [confirmState, closeConfirmDialog]);
 
-  // حساب عدد التنبيهات (الطلبات الجديدة + طلبات الفاتورة + استدعاءات النادل المعلقة)
-  const openAlertCount = appState.orders.filter(
-    (o) => o.status === 'new' || o.status === 'bill_requested',
+  // حساب عدد التنبيهات (الدفعات الجديدة غير المعالجة + طلبات الفاتورة + استدعاءات النادل المعلقة)
+  const activeInvoices = getActiveInvoices(appState);
+  const newBatchesAlertCount = activeInvoices.reduce(
+    (sum, inv) => sum + getUnprocessedBatches(inv).length,
+    0,
+  );
+  const billRequestedAlertCount = activeInvoices.filter(
+    (o) => o.status === 'bill_requested',
   ).length;
   const waiterAlertCount = appState.waiterCalls.filter(
     (c) => c.status === 'pending',
   ).length;
-  const totalAlerts = openAlertCount + waiterAlertCount;
+  const totalAlerts = newBatchesAlertCount + billRequestedAlertCount + waiterAlertCount;
 
-  // إجراءات الطلبات والاستدعاءات
+  // إجراءات الطلبات والفواتير والدفعات
   const handleResolveWaiterCall = useCallback(
     (id: string) => {
-      commitState((prev) => ({
+      applyInvoicesUpdate((prev) => ({
         ...prev,
         waiterCalls: prev.waiterCalls.map((c) =>
           c.id === id ? { ...c, status: 'resolved' } : c,
@@ -154,23 +274,24 @@ export default function App() {
       }));
       showToast('تم إغلاق استدعاء النادل');
     },
-    [commitState, showToast],
+    [applyInvoicesUpdate, showToast],
   );
 
   const handleUpdateOrderStatus = useCallback(
     (orderId: string, status: OrderStatusKey) => {
-      commitState((prev) => ({
+      if (status === 'closed') return;
+      applyInvoicesUpdate((prev) => ({
         ...prev,
         orders: prev.orders.map((o) => (o.id === orderId ? { ...o, status } : o)),
       }));
-      showToast(`تم تغيير حالة الطلب ${orderId} إلى "${getStatusMeta(status).label}"`);
+      showToast(`تم تغيير حالة الفاتورة ${orderId} إلى "${getStatusMeta(status).label}"`);
     },
-    [commitState, showToast],
+    [applyInvoicesUpdate, showToast],
   );
 
   const handleUpdateBatchStatus = useCallback(
     (orderId: string, batchId: string, status: OrderStatusKey) => {
-      commitState((prev) => ({
+      applyInvoicesUpdate((prev) => ({
         ...prev,
         orders: prev.orders.map((o) =>
           o.id === orderId
@@ -185,7 +306,46 @@ export default function App() {
       }));
       showToast('تم تحديث حالة الدفعة');
     },
-    [commitState, showToast],
+    [applyInvoicesUpdate, showToast],
+  );
+
+  const handleProcessBatch = useCallback(
+    (invoiceId: string, batchId: string, unavailableCartItemIds: string[]) => {
+      const result = processBatch(
+        stateRef.current,
+        invoiceId,
+        batchId,
+        unavailableCartItemIds,
+      );
+
+      if (result.error) {
+        showToast(result.error, 'fa-triangle-exclamation');
+        return;
+      }
+
+      if (result.alreadyProcessed) {
+        showToast(
+          'تمت معالجة هذه الدفعة سابقًا — لا يمكن إعادة المعالجة أو تكرار الخصم',
+          'fa-shield-halved',
+        );
+        return;
+      }
+
+      applyFullState(result.state, 'invoices');
+      const unavailCount = result.newNotifications.length;
+      if (unavailCount > 0) {
+        showToast(
+          `تم بدء تجهيز الدفعة #${result.batch?.batchNumber} وتسجيل ${unavailCount} صنف غير متوفر مع خصم قيمته وحفظ إشعار محلي`,
+          'fa-fire-burner',
+        );
+      } else {
+        showToast(
+          `تم بدء تجهيز جميع أصناف الدفعة #${result.batch?.batchNumber}`,
+          'fa-fire-burner',
+        );
+      }
+    },
+    [applyFullState, showToast],
   );
 
   const handleReopenOrder = useCallback(
@@ -195,33 +355,89 @@ export default function App() {
     [handleUpdateOrderStatus],
   );
 
-  const handleCloseOrder = useCallback(
-    (orderId: string) => {
-      const targetOrder = appState.orders.find((o) => o.id === orderId);
-      if (!targetOrder) return;
+  const handleCloseInvoice = useCallback(
+    (invoiceId: string) => {
+      const current = stateRef.current;
+      const invoice = current.orders.find((o) => o.id === invoiceId);
+      if (!invoice) {
+        showToast('الفاتورة غير موجودة', 'fa-triangle-exclamation');
+        return;
+      }
+
+      const unprocessedCount = getUnprocessedBatches(invoice).length;
+      if (unprocessedCount > 0) {
+        showToast(
+          `لا يمكن إغلاق الحساب: يوجد ${unprocessedCount} دفعات جديدة لم تتم معالجتها بعد`,
+          'fa-triangle-exclamation',
+        );
+        return;
+      }
+
+      const allItems = flattenOrderItems(invoice);
+      const totals = calculateTotals(current, allItems, invoice.couponCode);
+
+      const summaryDetails = (
+        <div className="p-3 rounded-2xl bg-obsidian/90 border border-gold/25 space-y-1.5 text-[11px]">
+          <div className="flex justify-between">
+            <span className="text-neutral-400">رقم الفاتورة / الطاولة:</span>
+            <strong className="text-white">
+              {invoice.id} — طاولة {invoice.tableNumber} (دورة #{invoice.cycleNumber || 1})
+            </strong>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-neutral-400">عدد الدفعات / الأصناف:</span>
+            <strong className="text-white">
+              {invoice.batches.length} دفعات / {allItems.length} أصناف
+            </strong>
+          </div>
+          {totals.unavailableDiscount > 0 && (
+            <div className="flex justify-between">
+              <span className="text-neutral-400">
+                خصم الأصناف غير المتوفرة ({totals.unavailableItemCount}):
+              </span>
+              <strong className="text-red-300">-{totals.unavailableDiscount} ج.م</strong>
+            </div>
+          )}
+          <div className="flex justify-between pt-1.5 border-t border-gold/20 text-xs">
+            <span className="text-gold-light font-bold">إجمالي المبلغ المستحق:</span>
+            <strong className="text-gold-light font-extrabold">
+              {totals.grandTotal} ج.م
+            </strong>
+          </div>
+        </div>
+      );
+
       askConfirm(
-        'إغلاق الطلب',
-        `هل تريد إغلاق الطلب ${orderId} وتفريغ الطاولة؟`,
+        'تأكيد إغلاق الحساب',
+        `سيتم حفظ نسخة نهائية ثابتة من فاتورة الطاولة ${invoice.tableNumber} في الأرشيف وتحرير الطاولة لبدء دورة جديدة.`,
         () => {
-          commitState((prev) => ({
-            ...prev,
-            orders: prev.orders.map((o) =>
-              o.id === orderId ? { ...o, status: 'closed' } : o,
-            ),
-            tables: prev.tables.map((t) =>
-              t.id === targetOrder.tableId ? { ...t, status: 'available' } : t,
-            ),
-          }));
-          showToast(`تم إغلاق الطلب ${orderId}`);
+          const result = closeTableInvoice(stateRef.current, invoiceId);
+          if (result.blocked) {
+            if (result.reason === 'unprocessed_batches') {
+              showToast(
+                `لا يمكن إغلاق الحساب: يوجد ${result.unprocessedCount} دفعات جديدة غير معالجة`,
+                'fa-triangle-exclamation',
+              );
+            } else {
+              showToast('تم إغلاق الفاتورة مسبقًا', 'fa-circle-info');
+            }
+            return;
+          }
+          // تحديث الفواتير وحالة الطاولة المحررة معًا
+          applyFullState(result.state, 'both');
+          showToast(
+            `تم إغلاق الفاتورة ${invoiceId} وحفظها في الأرشيف بإجمالي ${result.snapshot?.totals.grandTotal ?? 0} ج.م`,
+          );
         },
+        { details: summaryDetails, confirmLabel: 'تأكيد إغلاق الحساب' },
       );
     },
-    [appState.orders, askConfirm, commitState, showToast],
+    [applyFullState, askConfirm, showToast],
   );
 
   // إجراءات إدارة المنيو
   const handleAddCategory = useCallback(() => {
-    commitState((prev) => {
+    applySettingsUpdate((prev) => {
       const nextOrder = prev.categories.length + 1;
       return {
         ...prev,
@@ -238,24 +454,24 @@ export default function App() {
       };
     });
     showToast('تمت إضافة قسم جديد');
-  }, [commitState, showToast]);
+  }, [applySettingsUpdate, showToast]);
 
   const handleDeleteCategory = useCallback(
     (id: string) => {
       askConfirm('حذف القسم', 'هل أنت متأكد من حذف هذا القسم؟', () => {
-        commitState((prev) => ({
+        applySettingsUpdate((prev) => ({
           ...prev,
           categories: prev.categories.filter((c) => c.id !== id),
         }));
         showToast('تم حذف القسم');
       });
     },
-    [askConfirm, commitState, showToast],
+    [applySettingsUpdate, askConfirm, showToast],
   );
 
   const handleAddItem = useCallback(() => {
-    if (!appState.categories[0]?.id) return;
-    commitState((prev) => {
+    if (!stateRef.current.categories[0]?.id) return;
+    applySettingsUpdate((prev) => {
       const firstCat = prev.categories[0]?.id;
       if (!firstCat) return prev;
       return {
@@ -281,24 +497,24 @@ export default function App() {
       };
     });
     showToast('تمت إضافة صنف جديد للمنيو');
-  }, [appState.categories, commitState, showToast]);
+  }, [applySettingsUpdate, showToast]);
 
   const handleDeleteItem = useCallback(
     (id: string) => {
       askConfirm('حذف الصنف', 'هل أنت متأكد من حذف هذا الصنف نهائياً؟', () => {
-        commitState((prev) => ({
+        applySettingsUpdate((prev) => ({
           ...prev,
           items: prev.items.filter((i) => i.id !== id),
         }));
         showToast('تم حذف الصنف');
       });
     },
-    [askConfirm, commitState, showToast],
+    [applySettingsUpdate, askConfirm, showToast],
   );
 
   const handleToggleItemFlag = useCallback(
     (itemId: string, flag: 'available' | 'outOfStock') => {
-      commitState((prev) => ({
+      applySettingsUpdate((prev) => ({
         ...prev,
         items: prev.items.map((it) =>
           it.id === itemId ? { ...it, [flag]: !it[flag] } : it,
@@ -306,13 +522,13 @@ export default function App() {
       }));
       showToast('تم تحديث حالة الصنف');
     },
-    [commitState, showToast],
+    [applySettingsUpdate, showToast],
   );
 
   // إجراءات مجموعات الإضافات
   const handleToggleModifierGroup = useCallback(
     (id: string) => {
-      commitState((prev) => ({
+      applySettingsUpdate((prev) => ({
         ...prev,
         modifierGroups: prev.modifierGroups.map((g) =>
           g.id === id ? { ...g, active: !g.active } : g,
@@ -320,13 +536,18 @@ export default function App() {
       }));
       showToast('تم تحديث حالة المجموعة');
     },
-    [commitState, showToast],
+    [applySettingsUpdate, showToast],
   );
 
   // إجراءات الطاولات
   const handleAddTable = useCallback(() => {
-    const num = String(Math.floor(15 + Math.random() * 50));
-    commitState((prev) => ({
+    const usedNumbers = new Set(stateRef.current.tables.map((t) => t.number));
+    let candidate = Math.floor(15 + Math.random() * 50);
+    while (usedNumbers.has(String(candidate))) {
+      candidate += 1;
+    }
+    const num = String(candidate);
+    applySettingsUpdate((prev) => ({
       ...prev,
       tables: [
         ...prev.tables,
@@ -340,7 +561,7 @@ export default function App() {
       ],
     }));
     showToast(`تمت إضافة طاولة ${num}`);
-  }, [commitState, showToast]);
+  }, [applySettingsUpdate, showToast]);
 
   const handleNotifyCustomerLinkUnavailable = useCallback(
     (tableNumber: string) => {
@@ -355,7 +576,7 @@ export default function App() {
   // إجراءات الإعدادات
   const handleToggleFeature = useCallback(
     (key: keyof FeatureFlags, value: boolean) => {
-      commitState((prev) => ({
+      applySettingsUpdate((prev) => ({
         ...prev,
         settings: {
           ...prev.settings,
@@ -367,12 +588,12 @@ export default function App() {
       }));
       showToast('تم تحديث إعداد الخدمة');
     },
-    [commitState, showToast],
+    [applySettingsUpdate, showToast],
   );
 
   const handleUpdatePricing = useCallback(
     <K extends keyof PricingSettings>(key: K, value: PricingSettings[K]) => {
-      commitState((prev) => ({
+      applySettingsUpdate((prev) => ({
         ...prev,
         settings: {
           ...prev.settings,
@@ -384,12 +605,12 @@ export default function App() {
       }));
       showToast('تم تحديث إعدادات الحسابات');
     },
-    [commitState, showToast],
+    [applySettingsUpdate, showToast],
   );
 
   const handleToggleIsOpen = useCallback(
     (isOpen: boolean) => {
-      commitState((prev) => ({
+      applySettingsUpdate((prev) => ({
         ...prev,
         settings: {
           ...prev.settings,
@@ -398,12 +619,12 @@ export default function App() {
       }));
       showToast('تم تحديث حالة المطعم');
     },
-    [commitState, showToast],
+    [applySettingsUpdate, showToast],
   );
 
   const handleUpdateAfterBillPolicy = useCallback(
     (afterBillPolicy: AfterBillPolicy) => {
-      commitState((prev) => ({
+      applySettingsUpdate((prev) => ({
         ...prev,
         settings: {
           ...prev.settings,
@@ -412,55 +633,157 @@ export default function App() {
       }));
       showToast('تم تحديث سياسة ما بعد الفاتورة');
     },
-    [commitState, showToast],
+    [applySettingsUpdate, showToast],
   );
 
-  // إجراءات وضع الاختبار
-  const handleSimCreateOrder = useCallback(
-    (tableId: string) => {
-      const it = appState.items[0];
-      if (!it) return;
-      commitState((prev) => ({
-        ...prev,
-        orders: [
-          {
-            id: `ORD-${Math.floor(1000 + Math.random() * 9000)}`,
-            tableId,
-            createdAt: nowTimeStr(),
-            status: 'new',
-            couponCode: null,
-            batches: [
+  // إجراءات وضع الاختبار (تستهدف الطاولة المختارة فقط)
+  const handleSimSendBatch = useCallback(
+    (tableId: string, visitorLabel: string, preset: 'first' | 'second') => {
+      const current = stateRef.current;
+      const items = current.items;
+      if (items.length === 0) return;
+
+      const selectedItems =
+        preset === 'first'
+          ? [
               {
-                id: uid('B'),
-                batchNumber: 1,
-                sentAt: nowTimeStr(),
-                status: 'new',
-                items: [
-                  {
-                    cartItemId: uid('ci'),
-                    itemId: it.id,
-                    name: it.name,
-                    img: it.img,
-                    sizeName: null,
-                    unitPrice: it.price,
-                    qty: 2,
-                    modifiers: [],
-                    note: 'طلب محاكاة',
-                  },
-                ],
+                itemId: items[0].id,
+                name: items[0].name,
+                img: items[0].img,
+                sizeName: items[0].sizes[0]?.name || null,
+                unitPrice: items[0].price,
+                qty: 1,
+                modifiers: [],
+                note: 'طلب محاكاة — الدفعة الأولى',
               },
-            ],
-          },
-          ...prev.orders,
-        ],
-      }));
-      showToast('تم إنشاء طلب تجريبي جديد');
+              ...(items[1]
+                ? [
+                    {
+                      itemId: items[1].id,
+                      name: items[1].name,
+                      img: items[1].img,
+                      sizeName: items[1].sizes[0]?.name || null,
+                      unitPrice: items[1].price,
+                      qty: 1,
+                      modifiers: [],
+                      note: '',
+                    },
+                  ]
+                : []),
+            ]
+          : [
+              {
+                itemId: (items[4] || items[2] || items[0]).id,
+                name: (items[4] || items[2] || items[0]).name,
+                img: (items[4] || items[2] || items[0]).img,
+                sizeName: null,
+                unitPrice: (items[4] || items[2] || items[0]).price,
+                qty: 1,
+                modifiers: [],
+                note: `طلب إضافي من ${visitorLabel}`,
+              },
+            ];
+
+      const payload: SubmitBatchPayload = {
+        tableId,
+        idempotencyKey: uid(`idem_t${tableId}_${preset}`),
+        sourceLabel: visitorLabel,
+        items: selectedItems,
+      };
+
+      const res = submitBatchToTable(current, payload);
+      if (res.error) {
+        showToast(res.error, 'fa-triangle-exclamation');
+        return;
+      }
+      if (res.duplicate) {
+        showToast('تم منع تكرار الدفعة بنفس مفتاح Idempotency', 'fa-shield-halved');
+        return;
+      }
+
+      setLastSubmittedPayload(payload);
+      applyFullState(res.state, 'both');
+      showToast(
+        res.createdNewInvoice
+          ? `تم فتح فاتورة جديدة ${res.invoice?.id} للطاولة ${res.invoice?.tableNumber} وإرسال الدفعة #${res.batch?.batchNumber}`
+          : `تمت إضافة الدفعة #${res.batch?.batchNumber} إلى الفاتورة النشطة ${res.invoice?.id}`,
+      );
     },
-    [appState.items, commitState, showToast],
+    [applyFullState, showToast],
+  );
+
+  const handleSimDuplicateLastBatch = useCallback(() => {
+    if (!lastSubmittedPayload) {
+      showToast('أرسل دفعة أولاً ثم اختبر منع التكرار', 'fa-circle-info');
+      return;
+    }
+    const res = submitBatchToTable(stateRef.current, lastSubmittedPayload);
+    if (res.duplicate) {
+      showToast(
+        `تم منع تكرار الدفعة بنجاح (Idempotency Key: ${lastSubmittedPayload.idempotencyKey.slice(0, 20)})`,
+        'fa-shield-halved',
+      );
+      return;
+    }
+    applyFullState(res.state, 'both');
+    showToast('تم إرسال الدفعة', 'fa-circle-info');
+  }, [applyFullState, lastSubmittedPayload, showToast]);
+
+  const handleSimReplacementBatch = useCallback(
+    (tableId: string) => {
+      const current = stateRef.current;
+      const targetNotification = current.notifications.find(
+        (n) => n.tableId === tableId && !n.replacementBatchId,
+      );
+      if (!targetNotification) {
+        showToast(
+          'لا توجد إشعارات نقص بدون بديل على هذه الطاولة حاليًا',
+          'fa-circle-info',
+        );
+        return;
+      }
+
+      const fallbackItem =
+        current.items.find((it) => it.id !== targetNotification.itemId && !it.outOfStock) ||
+        current.items[0];
+      if (!fallbackItem) return;
+
+      const payload: SubmitBatchPayload = {
+        tableId,
+        idempotencyKey: uid(`idem_repl_${targetNotification.id}`),
+        sourceLabel: `بديل (${targetNotification.itemName})`,
+        replacesNotificationId: targetNotification.id,
+        items: [
+          {
+            itemId: fallbackItem.id,
+            name: fallbackItem.name,
+            img: fallbackItem.img,
+            sizeName: fallbackItem.sizes[0]?.name || null,
+            unitPrice: fallbackItem.price,
+            qty: targetNotification.qty,
+            modifiers: [],
+            note: `بديل للصنف غير المتوفر: ${targetNotification.itemName}`,
+          },
+        ],
+      };
+
+      const res = submitBatchToTable(current, payload);
+      if (res.error || res.duplicate) {
+        showToast(res.error || 'تم منع تكرار الدفعة البديلة', 'fa-shield-halved');
+        return;
+      }
+      setLastSubmittedPayload(payload);
+      applyFullState(res.state, 'both');
+      showToast(
+        `تم إرسال طلب بديل كدفعة مستقلة #${res.batch?.batchNumber} مع الاحتفاظ بالدفعة الأصلية وإشعار النقص`,
+        'fa-arrows-rotate',
+      );
+    },
+    [applyFullState, showToast],
   );
 
   const handleSimWaiterCall = useCallback(() => {
-    commitState((prev) => ({
+    applyInvoicesUpdate((prev) => ({
       ...prev,
       waiterCalls: [
         {
@@ -476,25 +799,27 @@ export default function App() {
       ],
     }));
     showToast('تم إنشاء استدعاء نادل تجريبي');
-  }, [commitState, showToast]);
+  }, [applyInvoicesUpdate, showToast]);
 
   const handleResetAllDemoData = useCallback(() => {
     askConfirm(
       'إعادة ضبط النموذج',
-      'سيتم حذف جميع الطلبات والتعديلات الحالية والعودة إلى البيانات الافتراضية لـ QREZA Restaurant. هل أنت متأكد؟',
+      'سيتم حذف جميع الفواتير والدفعات والأرشيف والتعديلات الحالية والعودة إلى البيانات الافتراضية لـ QREZA Restaurant. هل أنت متأكد؟',
       () => {
         try {
-          localStorage.removeItem(STORAGE_KEY);
+          localStorage.removeItem(SETTINGS_STORAGE_KEY);
+          localStorage.removeItem(INVOICES_STORAGE_KEY);
+          localStorage.removeItem(LEGACY_STORAGE_KEY);
         } catch {
           // ignore storage removal errors
         }
+        setLastSubmittedPayload(null);
         const defaults = createDefaultState();
-        persistState(defaults);
-        setAppState(defaults);
+        applyFullState(defaults, 'both');
         showToast('تمت إعادة ضبط النموذج إلى البيانات الافتراضية');
       },
     );
-  }, [askConfirm, showToast]);
+  }, [applyFullState, askConfirm, showToast]);
 
   const getTabButtonClass = (tabKey: AdminTabKey): string => {
     const isAct = currentAdminTab === tabKey;
@@ -568,8 +893,9 @@ export default function App() {
                 onResolveWaiterCall={handleResolveWaiterCall}
                 onUpdateOrderStatus={handleUpdateOrderStatus}
                 onUpdateBatchStatus={handleUpdateBatchStatus}
+                onProcessBatch={handleProcessBatch}
                 onReopenOrder={handleReopenOrder}
-                onCloseOrder={handleCloseOrder}
+                onCloseInvoice={handleCloseInvoice}
               />
             )}
             {currentAdminTab === 'menu' && (
@@ -593,6 +919,7 @@ export default function App() {
                 state={appState}
                 onAddTable={handleAddTable}
                 onNotifyCustomerLinkUnavailable={handleNotifyCustomerLinkUnavailable}
+                onOpenOrdersTab={() => setCurrentAdminTab('orders')}
               />
             )}
             {currentAdminTab === 'settings' && (
@@ -606,7 +933,11 @@ export default function App() {
             )}
             {currentAdminTab === 'testing' && (
               <TestingTab
-                onSimCreateOrder={handleSimCreateOrder}
+                state={appState}
+                lastIdempotencyKey={lastSubmittedPayload?.idempotencyKey ?? null}
+                onSimSendBatch={handleSimSendBatch}
+                onSimDuplicateLastBatch={handleSimDuplicateLastBatch}
+                onSimReplacementBatch={handleSimReplacementBatch}
                 onSimWaiterCall={handleSimWaiterCall}
                 onNotifyCustomerLinkUnavailable={handleNotifyCustomerLinkUnavailable}
                 onResetAllDemoData={handleResetAllDemoData}
@@ -621,6 +952,8 @@ export default function App() {
         open={confirmState.open}
         title={confirmState.title}
         message={confirmState.message}
+        details={confirmState.details}
+        confirmLabel={confirmState.confirmLabel}
         onConfirm={handleConfirmYes}
         onCancel={closeConfirmDialog}
       />

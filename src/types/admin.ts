@@ -17,6 +17,8 @@ export type OrderStatusKey =
   | 'closed'
   | 'cancelled';
 
+export type OrderItemStatus = 'new' | 'preparing' | 'unavailable';
+
 export interface OrderStatusMeta {
   key: OrderStatusKey;
   label: string;
@@ -139,6 +141,8 @@ export interface OrderItemModifier {
 export interface OrderItem {
   cartItemId: string;
   itemId: string;
+  batchId: string;
+  invoiceId: string;
   name: string;
   img: string;
   sizeName: string | null;
@@ -146,23 +150,93 @@ export interface OrderItem {
   qty: number;
   modifiers: OrderItemModifier[];
   note: string;
+  status: OrderItemStatus;
+  processedAt: string | null;
+  unavailableReason?: string | null;
 }
 
 export interface OrderBatch {
   id: string;
   batchNumber: number;
+  invoiceId: string;
+  tableId: string;
+  tableNumber: string;
   sentAt: string;
+  sentAtIso: string;
   status: OrderStatusKey;
+  idempotencyKey: string;
+  processedAt: string | null;
+  processedAtDisplay: string | null;
+  sourceLabel: string;
+  replacesNotificationId: string | null;
   items: OrderItem[];
 }
 
 export interface Order {
   id: string;
   tableId: string;
+  tableNumber: string;
+  tableName: string;
+  cycleNumber: number;
   createdAt: string;
+  createdAtIso: string;
+  closedAt: string | null;
+  closedAtDisplay: string | null;
   status: OrderStatusKey;
   couponCode: string | null;
   batches: OrderBatch[];
+}
+
+export interface UnavailableNotification {
+  id: string;
+  invoiceId: string;
+  tableId: string;
+  tableNumber: string;
+  batchId: string;
+  batchNumber: number;
+  itemId: string;
+  cartItemId: string;
+  itemName: string;
+  qty: number;
+  unitPrice: number;
+  refundAmount: number;
+  createdAt: string;
+  createdAtIso: string;
+  status: 'pending_menu_sync';
+  replacementBatchId: string | null;
+}
+
+export interface CalculatedTotals {
+  grossSubtotal: number;
+  unavailableDiscount: number;
+  unavailableItemCount: number;
+  subtotal: number;
+  discountAmount: number;
+  couponDiscount: number;
+  serviceFee: number;
+  taxAmount: number;
+  taxInclusive: boolean;
+  grandTotal: number;
+}
+
+export interface ClosedInvoiceSnapshot {
+  id: string;
+  tableId: string;
+  tableNumber: string;
+  tableName: string;
+  cycleNumber: number;
+  createdAt: string;
+  createdAtIso: string;
+  closedAt: string;
+  closedAtDisplay: string;
+  status: 'closed';
+  couponCode: string | null;
+  batchCount: number;
+  itemCount: number;
+  unavailableCount: number;
+  totals: CalculatedTotals;
+  batches: OrderBatch[];
+  notifications: UnavailableNotification[];
 }
 
 export interface WaiterCall {
@@ -175,22 +249,45 @@ export interface WaiterCall {
   status: 'pending' | 'resolved';
 }
 
+export interface SettingsSlice {
+  schemaVersion: number;
+  settings: RestaurantSettings;
+  modifierGroups: ModifierGroup[];
+  categories: Category[];
+  items: MenuItem[];
+  tables: TableInfo[];
+}
+
+export interface InvoicesSlice {
+  schemaVersion: number;
+  orders: Order[];
+  closedInvoices: ClosedInvoiceSnapshot[];
+  notifications: UnavailableNotification[];
+  waiterCalls: WaiterCall[];
+  processedIdempotencyKeys: string[];
+}
+
 export interface AppState {
+  schemaVersion: number;
   settings: RestaurantSettings;
   modifierGroups: ModifierGroup[];
   categories: Category[];
   items: MenuItem[];
   tables: TableInfo[];
   orders: Order[];
+  closedInvoices: ClosedInvoiceSnapshot[];
+  notifications: UnavailableNotification[];
   waiterCalls: WaiterCall[];
+  processedIdempotencyKeys: string[];
 }
 
-export interface CalculatedTotals {
-  subtotal: number;
-  discountAmount: number;
-  couponDiscount: number;
-  serviceFee: number;
-  taxAmount: number;
-  taxInclusive: boolean;
-  grandTotal: number;
+export interface PersistResult {
+  ok: boolean;
+  error?: string;
+}
+
+export interface LoadResult {
+  state: AppState;
+  warnings: string[];
+  migratedFromLegacy: boolean;
 }

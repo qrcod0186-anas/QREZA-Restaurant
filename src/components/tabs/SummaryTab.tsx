@@ -1,4 +1,9 @@
-import { calculateTotals, flattenOrderItems } from '../../constants/adminData';
+import {
+  calculateTotals,
+  flattenOrderItems,
+  getActiveInvoices,
+  getUnprocessedBatches,
+} from '../../utils/invoiceEngine';
 import type { AppState } from '../../types/admin';
 
 interface SummaryTabProps {
@@ -25,32 +30,37 @@ function StatCard({ title, value, icon, colorClass }: StatCardProps) {
 }
 
 export function SummaryTab({ state }: SummaryTabProps) {
-  const openOrders = state.orders.filter(
-    (o) => o.status !== 'closed' && o.status !== 'cancelled',
+  const activeInvoices = getActiveInvoices(state);
+  const newBatchesCount = activeInvoices.reduce(
+    (sum, inv) => sum + getUnprocessedBatches(inv).length,
+    0,
   );
-  const newOrders = openOrders.filter((o) => o.status === 'new').length;
-  const prepOrders = openOrders.filter((o) => o.status === 'preparing').length;
-  const billOrders = openOrders.filter((o) => o.status === 'bill_requested').length;
+  const prepOrders = activeInvoices.filter((o) => o.status === 'preparing').length;
+  const billOrders = activeInvoices.filter((o) => o.status === 'bill_requested').length;
   const pendingCalls = state.waiterCalls.filter((c) => c.status === 'pending').length;
-  const totalValue = state.orders
-    .filter((o) => o.status !== 'cancelled')
-    .reduce(
-      (sum, o) => sum + calculateTotals(state, flattenOrderItems(o), o.couponCode).grandTotal,
-      0,
-    );
+
+  const activeValue = activeInvoices.reduce(
+    (sum, o) => sum + calculateTotals(state, flattenOrderItems(o), o.couponCode).grandTotal,
+    0,
+  );
+  const closedValue = state.closedInvoices.reduce(
+    (sum, snap) => sum + snap.totals.grandTotal,
+    0,
+  );
+  const totalValue = activeValue + closedValue;
 
   return (
     <>
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-6">
         <StatCard
-          title="الطلبات المفتوحة"
-          value={openOrders.length}
+          title="الفواتير المفتوحة"
+          value={activeInvoices.length}
           icon="fa-clipboard-list"
           colorClass="text-gold-light"
         />
         <StatCard
-          title="طلبات جديدة"
-          value={newOrders}
+          title="دفعات جديدة غير معالجة"
+          value={newBatchesCount}
           icon="fa-bell"
           colorClass="text-blue-300"
         />
@@ -79,14 +89,21 @@ export function SummaryTab({ state }: SummaryTabProps) {
           colorClass="text-gold"
         />
       </div>
-      <div className="p-4 rounded-2xl bg-obsidian/70 border border-gold/25 text-xs text-neutral-300 leading-relaxed">
-        <h4 className="font-bold text-gold-light mb-1.5">
+      <div className="p-4 rounded-2xl bg-obsidian/70 border border-gold/25 text-xs text-neutral-300 leading-relaxed space-y-1.5">
+        <h4 className="font-bold text-gold-light">
           <i className="fa-solid fa-circle-info ml-1" />
           حول لوحة الإدارة المستقلة
         </h4>
-        تم عزل وتشغيل لوحة الإدارة بنجاح. كل التغييرات تُحفظ محلياً في{' '}
-        <code className="text-gold-light">LocalStorage</code> وتُزامن تلقائياً مع أي نافذة
-        أخرى مفتوحة على نفس المتصفح.
+        <p>
+          تُجمع جميع طلبات كل طاولة داخل فاتورة نشطة واحدة مع فصل الدفعات الجديدة عن الدفعات السابقة.
+          كل التغييرات تُحفظ محلياً في{' '}
+          <code className="text-gold-light">LocalStorage</code> (مخطط v{state.schemaVersion})
+          وتُزامن تلقائياً مع أي نافذة أخرى مفتوحة على نفس المتصفح.
+        </p>
+        <p className="text-[11px] text-neutral-400">
+          الأرشيف المغلق: {state.closedInvoices.length} فاتورة • إشعارات النقص المحلية:{' '}
+          {state.notifications.length}
+        </p>
       </div>
     </>
   );
