@@ -860,6 +860,19 @@ export default function App() {
     [],
   );
 
+  const getDashboardBlockMessage = useCallback(
+    (account: RestaurantAccountSummary | null): string => {
+      if (account?.isPreviewOnly) {
+        return 'تم منع الدخول: وضع المعاينة ليس مصادقة حقيقية. يتطلب الدخول حسابًا حقيقيًا موثقًا ومعتمدًا.';
+      }
+      if (!account || typeof account.id !== 'string' || account.id.trim().length === 0) {
+        return 'تم منع الدخول: الحساب لا يمتلك معرّف حساب حقيقيًا موثقًا.';
+      }
+      return 'تم منع الدخول: لوحة المطعم متاحة فقط للحساب المعتمد (Approved).';
+    },
+    [],
+  );
+
   const handleAuthenticated = useCallback(
     (account: RestaurantAccountSummary) => {
       setActiveAccount(account);
@@ -867,13 +880,10 @@ export default function App() {
         setAuthView('dashboard');
       } else {
         setAuthView('status');
-        showToast(
-          'لا يُسمح بالدخول إلى لوحة المطعم إلا للحسابات المعتمدة فقط',
-          'fa-shield-halved',
-        );
+        showToast(getDashboardBlockMessage(account), 'fa-shield-halved');
       }
     },
-    [showToast],
+    [getDashboardBlockMessage, showToast],
   );
 
   const handleRegistrationPreviewReady = useCallback(
@@ -887,14 +897,11 @@ export default function App() {
   const handleEnterDashboard = useCallback(() => {
     if (!authService.canAccessDashboard(activeAccount)) {
       setAuthView('status');
-      showToast(
-        'تم منع الدخول: لوحة المطعم متاحة فقط للحساب المعتمد (Approved)',
-        'fa-shield-halved',
-      );
+      showToast(getDashboardBlockMessage(activeAccount), 'fa-shield-halved');
       return;
     }
     setAuthView('dashboard');
-  }, [activeAccount, showToast]);
+  }, [activeAccount, getDashboardBlockMessage, showToast]);
 
   const handleSignOut = useCallback(async () => {
     await authService.signOut();

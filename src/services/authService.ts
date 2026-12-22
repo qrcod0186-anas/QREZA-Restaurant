@@ -25,7 +25,10 @@ import {
 export function canAccessRestaurantDashboard(
   account: RestaurantAccountSummary | null,
 ): boolean {
-  return Boolean(account && account.status === 'approved');
+  if (!account) return false;
+  if (account.isPreviewOnly === true) return false;
+  if (typeof account.id !== 'string' || account.id.trim().length === 0) return false;
+  return account.status === 'approved';
 }
 
 export const DEFAULT_PREVIEW_REJECTION_REASON =
