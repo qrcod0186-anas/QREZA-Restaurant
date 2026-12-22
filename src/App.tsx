@@ -2,6 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { Toast } from './components/Toast';
+import { AccountStatusApproved } from './components/auth/AccountStatusApproved';
+import { AccountStatusPending } from './components/auth/AccountStatusPending';
+import { AccountStatusRejected } from './components/auth/AccountStatusRejected';
+import { AccountStatusSuspended } from './components/auth/AccountStatusSuspended';
+import { AuthShell } from './components/auth/AuthShell';
+import { ForgotPasswordView } from './components/auth/ForgotPasswordView';
+import { LoginView } from './components/auth/LoginView';
+import { RegisterView } from './components/auth/RegisterView';
 import { MenuTab } from './components/tabs/MenuTab';
 import { ModifiersTab } from './components/tabs/ModifiersTab';
 import { OrdersTab } from './components/tabs/OrdersTab';
@@ -9,6 +17,7 @@ import { SettingsTab } from './components/tabs/SettingsTab';
 import { SummaryTab } from './components/tabs/SummaryTab';
 import { TablesTab } from './components/tabs/TablesTab';
 import { TestingTab } from './components/tabs/TestingTab';
+import { authService, buildStatusPreviewAccount } from './services/authService';
 import {
   INVOICES_STORAGE_KEY,
   LEGACY_STORAGE_KEY,
@@ -32,6 +41,11 @@ import type {
   OrderStatusKey,
   PricingSettings,
 } from './types/admin';
+import type {
+  AuthView,
+  RestaurantAccountStatus,
+  RestaurantAccountSummary,
+} from './types/auth';
 import {
   calculateTotals,
   closeTableInvoice,
@@ -85,6 +99,8 @@ export default function App() {
   stateRef.current = appState;
 
   const [currentAdminTab, setCurrentAdminTab] = useState<AdminTabKey>('summary');
+  const [authView, setAuthView] = useState<AuthView>('login');
+  const [activeAccount, setActiveAccount] = useState<RestaurantAccountSummary | null>(null);
   const [lastSubmittedPayload, setLastSubmittedPayload] =
     useState<SubmitBatchPayload | null>(null);
   const [toast, setToast] = useState<ToastState>({
@@ -835,6 +851,187 @@ export default function App() {
     return 'admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-gold/25 text-neutral-300 hover:border-gold/60';
   };
 
+  const handlePreviewStatus = useCallback(
+    (status: RestaurantAccountStatus) => {
+      const previewAccount = buildStatusPreviewAccount(status);
+      setActiveAccount(previewAccount);
+      setAuthView('status');
+    },
+    [],
+  );
+
+  const handleAuthenticated = useCallback(
+    (account: RestaurantAccountSummary) => {
+      setActiveAccount(account);
+      if (authService.canAccessDashboard(account)) {
+        setAuthView('dashboard');
+      } else {
+        setAuthView('status');
+        showToast(
+          'لا يُسمح بالدخول إلى لوحة المطعم إلا للحسابات المعتمدة فقط',
+          'fa-shield-halved',
+        );
+      }
+    },
+    [showToast],
+  );
+
+  const handleRegistrationPreviewReady = useCallback(
+    (account: RestaurantAccountSummary) => {
+      setActiveAccount(account);
+      setAuthView('status');
+    },
+    [],
+  );
+
+  const handleEnterDashboard = useCallback(() => {
+    if (!authService.canAccessDashboard(activeAccount)) {
+      setAuthView('status');
+      showToast(
+        'تم منع الدخول: لوحة المطعم متاحة فقط للحساب المعتمد (Approved)',
+        'fa-shield-halved',
+      );
+      return;
+    }
+    setAuthView('dashboard');
+  }, [activeAccount, showToast]);
+
+  const handleSignOut = useCallback(async () => {
+    await authService.signOut();
+    setActiveAccount(null);
+    setAuthView('login');
+    showToast('تم تسجيل الخروج والعودة إلى شاشة الدخول', 'fa-right-from-bracket');
+  }, [showToast]);
+
+  const canEnterDashboard =
+    authView === 'dashboard' && authService.canAccessDashboard(activeAccount);
+
+  if (!canEnterDashboard) {
+    const shellMeta = (() => {
+      if (authView === 'register') {
+        return {
+          title: 'إنشاء حساب مطعم جديد',
+          subtitle: 'أرسل بيانات مطعمك للمراجعة والاعتماد من إدارة المنصة.',
+          icon: 'fa-store',
+        };
+      }
+      if (authView === 'forgot_password') {
+        return {
+          title: 'استعادة كلمة المرور',
+          subtitle: 'أدخل بريدك الإلكتروني لإعادة تعيين كلمة المرور عند ربط المصادقة.',
+          icon: 'fa-key',
+        };
+      }
+      if (authView === 'status' && activeAccount) {
+        if (activeAccount.status === 'pending') {
+          return {
+            title: 'حالة الحساب: قيد المراجعة',
+            subtitle: 'طلبك قيد التدقيق ولا يمكن الدخول إلى لوحة المطعم حاليًا.',
+            icon: 'fa-hourglass-half',
+          };
+        }
+        if (activeAccount.status === 'approved') {
+          return {
+            title: 'حالة الحساب: معتمد',
+            subtitle: 'حسابك مفعّل ويمكنك الدخول إلى لوحة إدارة المطعم.',
+            icon: 'fa-circle-check',
+          };
+        }
+        if (activeAccount.status === 'rejected') {
+          return {
+            title: 'حالة الحساب: مرفوض',
+            subtitle: 'يرجى مراجعة سبب الرفض الموضح أدناه.',
+            icon: 'fa-circle-xmark',
+          };
+        }
+        return {
+          title: 'حالة الحساب: معطل',
+          subtitle: 'تم إيقاف هذا الحساب مؤقتًا من قِبل الإدارة.',
+          icon: 'fa-ban',
+        };
+      }
+      return {
+        title: 'تسجيل الدخول إلى لوحة المطعم',
+        subtitle: 'الدخول مخصص لحسابات المطاعم المعتمدة فقط.',
+        icon: 'fa-right-to-bracket',
+      };
+    })();
+
+    return (
+      <>
+        <AuthShell
+          title={shellMeta.title}
+          subtitle={shellMeta.subtitle}
+          icon={shellMeta.icon}
+          activePreviewStatus={authView === 'status' ? activeAccount?.status ?? null : null}
+          onPreviewStatus={handlePreviewStatus}
+        >
+          {authView === 'login' && (
+            <LoginView
+              onNavigateRegister={() => setAuthView('register')}
+              onNavigateForgotPassword={() => setAuthView('forgot_password')}
+              onAuthenticated={handleAuthenticated}
+              onNotify={showToast}
+            />
+          )}
+          {authView === 'register' && (
+            <RegisterView
+              onNavigateLogin={() => setAuthView('login')}
+              onRegistrationPreviewReady={handleRegistrationPreviewReady}
+              onNotify={showToast}
+            />
+          )}
+          {authView === 'forgot_password' && (
+            <ForgotPasswordView
+              onNavigateLogin={() => setAuthView('login')}
+              onNotify={showToast}
+            />
+          )}
+          {authView === 'status' && activeAccount?.status === 'pending' && (
+            <AccountStatusPending
+              account={activeAccount}
+              onBackToLogin={() => {
+                setActiveAccount(null);
+                setAuthView('login');
+              }}
+            />
+          )}
+          {authView === 'status' && activeAccount?.status === 'approved' && (
+            <AccountStatusApproved
+              account={activeAccount}
+              onEnterDashboard={handleEnterDashboard}
+              onBackToLogin={() => {
+                setActiveAccount(null);
+                setAuthView('login');
+              }}
+            />
+          )}
+          {authView === 'status' && activeAccount?.status === 'rejected' && (
+            <AccountStatusRejected
+              account={activeAccount}
+              onNavigateRegister={() => setAuthView('register')}
+              onBackToLogin={() => {
+                setActiveAccount(null);
+                setAuthView('login');
+              }}
+            />
+          )}
+          {authView === 'status' && activeAccount?.status === 'suspended' && (
+            <AccountStatusSuspended
+              account={activeAccount}
+              onBackToLogin={() => {
+                setActiveAccount(null);
+                setAuthView('login');
+              }}
+            />
+          )}
+        </AuthShell>
+
+        <Toast visible={toast.visible} message={toast.message} icon={toast.icon} />
+      </>
+    );
+  }
+
   return (
     <>
       {/* حاوية لوحة إدارة المطعم */}
@@ -865,6 +1062,14 @@ export default function App() {
                 <i className="fa-solid fa-database ml-1" />
                 LocalStorage نشط
               </span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="px-3.5 py-1.5 rounded-xl bg-charcoal border border-gold/40 text-gold-light text-xs font-bold hover:bg-gold/15 transition-colors"
+              >
+                <i className="fa-solid fa-right-from-bracket ml-1" />
+                تسجيل الخروج
+              </button>
             </div>
           </div>
 
