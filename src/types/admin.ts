@@ -81,6 +81,9 @@ export interface ModifierOption {
   id: string;
   name: string;
   price: number;
+  sortOrder?: number;
+  isActive?: boolean;
+  archivedAt?: string | null;
 }
 
 export interface ModifierGroup {
@@ -90,6 +93,8 @@ export interface ModifierGroup {
   min: number;
   max: number;
   active: boolean;
+  sortOrder?: number;
+  archivedAt?: string | null;
   options: ModifierOption[];
 }
 
@@ -99,12 +104,17 @@ export interface Category {
   titleEn: string;
   icon: string;
   order: number;
+  isActive?: boolean;
+  archivedAt?: string | null;
 }
 
 export interface ItemSize {
   id: string;
   name: string;
   price: number;
+  sortOrder?: number;
+  isActive?: boolean;
+  archivedAt?: string | null;
 }
 
 export interface MenuItem {
@@ -115,10 +125,12 @@ export interface MenuItem {
   desc: string;
   price: number;
   prepTime: string;
+  prepTimeMinutes?: number | null;
   available: boolean;
   outOfStock: boolean;
   availableHours: string;
   img: string;
+  archivedAt?: string | null;
   sizes: ItemSize[];
   modifierGroupIds: string[];
 }
@@ -131,6 +143,10 @@ export interface TableInfo {
   name: string;
   seats: number;
   status: TableStatus;
+  qrCardId?: string | null;
+  sortOrder?: number;
+  isActive?: boolean;
+  archivedAt?: string | null;
 }
 
 export interface OrderItemModifier {

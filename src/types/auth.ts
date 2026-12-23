@@ -7,6 +7,7 @@ export type RestaurantAccountStatus =
 export type AuthView =
   | 'login'
   | 'register'
+  | 'complete_profile'
   | 'forgot_password'
   | 'status'
   | 'dashboard';
@@ -22,6 +23,14 @@ export interface RestaurantRegistrationInput {
   acceptedTerms: boolean;
 }
 
+export interface CompleteRestaurantProfileInput {
+  restaurantName: string;
+  phone: string;
+  address: string;
+  legalName?: string;
+  description?: string;
+}
+
 export interface LoginInput {
   email: string;
   password: string;
@@ -33,12 +42,21 @@ export interface ForgotPasswordInput {
 
 export interface RestaurantAccountSummary {
   id: string | null;
+  ownerUserId?: string | null;
+  serviceId?: string | null;
   restaurantName: string;
+  legalName?: string | null;
+  description?: string | null;
+  logoUrl?: string | null;
+  bannerUrl?: string | null;
   ownerName: string;
   email: string;
   phone: string;
   address: string;
   status: RestaurantAccountStatus;
+  adminNotes?: string | null;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
   rejectionReason?: string | null;
   suspensionMessage?: string | null;
   submittedAtDisplay?: string | null;
@@ -50,6 +68,11 @@ export type AuthErrorCode =
   | 'VALIDATION_ERROR'
   | 'INVALID_CREDENTIALS'
   | 'ACCOUNT_NOT_APPROVED'
+  | 'EMAIL_CONFIRMATION_REQUIRED'
+  | 'RESTAURANT_PROFILE_MISSING'
+  | 'SERVICE_NOT_FOUND'
+  | 'RLS_DENIED'
+  | 'CONFLICT'
   | 'NETWORK_ERROR'
   | 'UNKNOWN_ERROR';
 
@@ -70,6 +93,9 @@ export interface AuthServiceAdapter {
   readonly providerName: string;
   signUpRestaurant(
     input: RestaurantRegistrationInput,
+  ): Promise<AuthResult<RestaurantAccountSummary>>;
+  completeRestaurantProfile(
+    input: CompleteRestaurantProfileInput,
   ): Promise<AuthResult<RestaurantAccountSummary>>;
   signIn(input: LoginInput): Promise<AuthResult<RestaurantAccountSummary>>;
   requestPasswordReset(input: ForgotPasswordInput): Promise<AuthResult<void>>;

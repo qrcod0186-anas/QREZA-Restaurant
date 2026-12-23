@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { authService, buildStatusPreviewAccount } from '../../services/authService';
+import { authService } from '../../services/authService';
 import type {
   FieldErrors,
   RestaurantAccountSummary,
@@ -37,6 +37,7 @@ export function RegisterView({
   const [showTermsModal, setShowTermsModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [serviceNotice, setServiceNotice] = useState<string | null>(null);
+  const [noticeTone, setNoticeTone] = useState<'error' | 'info' | 'warning'>('error');
 
   const updateField = <K extends keyof RestaurantRegistrationInput>(
     field: K,
@@ -64,22 +65,24 @@ export function RegisterView({
     try {
       const result = await authService.signUpRestaurant(form);
       if (result.ok && result.data) {
+        onNotify('تم تسجيل حساب المطعم بنجاح وهو قيد المراجعة', 'fa-circle-check');
         onRegistrationPreviewReady(result.data);
-      } else if (result.errorCode === 'AUTH_NOT_CONFIGURED') {
-        // عرض شاشة Pending كمعاينة واجهة فقط دون حفظ كلمة المرور أو الادعاء بأن الحساب سُجّل فعليًا
-        const previewPending = buildStatusPreviewAccount('pending', {
-          restaurantName: form.restaurantName,
-          ownerName: form.ownerName,
-          email: form.email,
-          phone: form.phone,
-          address: form.address,
-        });
-        onNotify(
-          'تم التحقق من النموذج — لم يُنشأ حساب على الخادم لعدم ربط Supabase بعد',
-          'fa-circle-info',
+      } else if (result.errorCode === 'EMAIL_CONFIRMATION_REQUIRED') {
+        setNoticeTone('info');
+        setServiceNotice(
+          result.message ||
+            'تم إرسال رابط تأكيد البريد الإلكتروني. يرجى تأكيد بريدك ثم تسجيل الدخول لاستكمال إنشاء سجل المطعم.',
         );
-        onRegistrationPreviewReady(previewPending);
+        onNotify('يرجى تأكيد بريدك الإلكتروني أولًا', 'fa-envelope-circle-check');
+      } else if (result.errorCode === 'AUTH_NOT_CONFIGURED') {
+        setNoticeTone('warning');
+        setServiceNotice(
+          result.message ||
+            'لم يُنشأ حساب حقيقي على الخادم لعدم ضبط متغيرات اتصال Supabase (VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY).',
+        );
+        onNotify('اتصال Supabase غير مضبوط بعد', 'fa-circle-info');
       } else {
+        setNoticeTone('error');
         setServiceNotice(
           result.message || 'تعذر إرسال طلب التسجيل في الوقت الحالي.',
         );
@@ -103,14 +106,22 @@ export function RegisterView({
           <i className="fa-solid fa-circle-info text-gold mt-0.5 shrink-0" />
           <span>
             تخضع طلبات تسجيل المطاعم لمراجعة واعتماد الإدارة قبل السماح بالدخول إلى لوحة
-            المطعم. لا يتم حفظ كلمة المرور محليًا أو إرسالها لخادم في هذه المرحلة.
+            المطعم. يُحفظ اسم المسؤول في بيانات حساب المصادقة ولا يتم حفظ كلمة المرور محليًا.
+            {!authService.isConfigured &&
+              ' (متغيرات اتصال Supabase غير مضبوطة في هذه البيئة حاليًا.)'}
           </span>
         </div>
 
         {serviceNotice && (
           <div
             role="alert"
-            className="p-3 rounded-2xl bg-red-500/10 border border-red-500/40 text-xs text-red-200 leading-relaxed"
+            className={`p-3 rounded-2xl border text-xs leading-relaxed ${
+              noticeTone === 'info'
+                ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
+                : noticeTone === 'warning'
+                  ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+                  : 'bg-red-500/10 border-red-500/40 text-red-200'
+            }`}
           >
             {serviceNotice}
           </div>

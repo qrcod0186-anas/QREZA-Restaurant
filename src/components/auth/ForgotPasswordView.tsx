@@ -54,8 +54,10 @@ export function ForgotPasswordView({
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-4">
       <p className="text-xs text-neutral-300 leading-relaxed">
-        أدخل البريد الإلكتروني المرتبط بحساب المطعم، وسيتم إرسال رابط لإعادة تعيين كلمة
-        المرور فور ربط خدمة المصادقة.
+        أدخل البريد الإلكتروني المرتبط بحساب المطعم لإرسال رابط إعادة تعيين كلمة المرور
+        عبر Supabase Auth.
+        {!authService.isConfigured &&
+          ' (متغيرات اتصال Supabase غير مضبوطة في هذه البيئة حاليًا.)'}
       </p>
 
       {statusMessage && (

@@ -8,6 +8,7 @@ interface LoginViewProps {
   onNavigateRegister: () => void;
   onNavigateForgotPassword: () => void;
   onAuthenticated: (account: RestaurantAccountSummary) => void;
+  onNeedsProfileCompletion: () => void;
   onNotify: (message: string, icon?: string) => void;
 }
 
@@ -15,6 +16,7 @@ export function LoginView({
   onNavigateRegister,
   onNavigateForgotPassword,
   onAuthenticated,
+  onNeedsProfileCompletion,
   onNotify,
 }: LoginViewProps) {
   const [email, setEmail] = useState('');
@@ -39,12 +41,18 @@ export function LoginView({
       const result = await authService.signIn({ email, password });
       if (result.ok && result.data) {
         onAuthenticated(result.data);
+      } else if (result.errorCode === 'RESTAURANT_PROFILE_MISSING') {
+        onNotify(
+          'تم التحقق من الحساب — يرجى استكمال بيانات المطعم لتقديم طلب الاعتماد',
+          'fa-store',
+        );
+        onNeedsProfileCompletion();
       } else {
         setServiceNotice(
           result.message || 'تعذر تسجيل الدخول في الوقت الحالي.',
         );
         if (result.errorCode === 'AUTH_NOT_CONFIGURED') {
-          onNotify('واجهة الدخول جاهزة للربط مع Supabase Auth لاحقًا', 'fa-circle-info');
+          onNotify('متغيرات اتصال Supabase غير مضبوطة في هذه البيئة', 'fa-circle-info');
         }
       }
     } finally {
@@ -57,9 +65,11 @@ export function LoginView({
       <div className="p-3 rounded-2xl bg-gold/5 border border-gold/25 text-[11px] text-neutral-300 leading-relaxed flex items-start gap-2">
         <i className="fa-solid fa-shield-halved text-gold mt-0.5 shrink-0" />
         <span>
-          الدخول إلى لوحة إدارة المطعم متاح للحسابات المعتمدة فقط. هذه الواجهة مجهزة للربط
-          المستقبلي مع <code className="text-gold-light">Supabase Auth</code> ولا تحتوي
-          على أي بيانات دخول ثابتة أو مصادقة وهمية.
+          الدخول إلى لوحة إدارة المطعم متاح للحسابات المعتمدة فقط عبر{' '}
+          <code className="text-gold-light">Supabase Auth</code> ولا توجد أي بيانات دخول
+          ثابتة أو مصادقة وهمية.
+          {!authService.isConfigured &&
+            ' (لم يتم ضبط VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY بعد.)'}
         </span>
       </div>
 
