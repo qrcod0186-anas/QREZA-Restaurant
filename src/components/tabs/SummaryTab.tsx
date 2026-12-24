@@ -96,12 +96,11 @@ export function SummaryTab({ state }: SummaryTabProps) {
         </h4>
         <p>
           تُجمع جميع طلبات كل طاولة داخل فاتورة نشطة واحدة مع فصل الدفعات الجديدة عن الدفعات السابقة.
-          كل التغييرات تُحفظ محلياً في{' '}
-          <code className="text-gold-light">LocalStorage</code> (مخطط v{state.schemaVersion})
-          وتُزامن تلقائياً مع أي نافذة أخرى مفتوحة على نفس المتصفح.
+          تُعرض البيانات مباشرة من قاعدة بيانات <code className="text-gold-light">Supabase</code>{' '}
+          دون أي اعتماد على التخزين المحلي في المتصفح.
         </p>
         <p className="text-[11px] text-neutral-400">
-          الأرشيف المغلق: {state.closedInvoices.length} فاتورة • إشعارات النقص المحلية:{' '}
+          الأرشيف المغلق: {state.closedInvoices.length} فاتورة • إشعارات النقص:{' '}
           {state.notifications.length}
         </p>
       </div>

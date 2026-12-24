@@ -474,7 +474,7 @@ export function OrdersTab({
                                   {notif && (
                                     <span className="mr-1.5 text-[10px] text-red-300">
                                       <i className="fa-solid fa-bell-slash ml-1" />
-                                      إشعار محلي محفوظ
+                                      إشعار مسجّل
                                       {notif.replacementBatchId ? ' (تم إرسال بديل)' : ''}
                                     </span>
                                   )}
@@ -548,7 +548,7 @@ export function OrdersTab({
               <div className="p-2.5 rounded-xl bg-red-500/5 border border-red-500/25 text-[11px] text-red-200 flex items-center justify-between flex-wrap gap-2">
                 <span>
                   <i className="fa-solid fa-envelope-open-text ml-1.5 text-red-300" />
-                  تم حفظ {invoiceNotifications.length} إشعار نقص محليًا (جاهز للربط المستقبلي مع QREZA Menu — لا يُرسل لجهاز الزائر حاليًا).
+                  تم تسجيل {invoiceNotifications.length} إشعار نقص ضمن الفاتورة الحالية.
                 </span>
               </div>
             )}
@@ -686,23 +686,23 @@ export function OrdersTab({
 
         {activeInvoices.length === 0 ? (
           <div className="text-center py-10 text-neutral-400 text-xs rounded-2xl bg-obsidian/50 border border-gold/15">
-            لا توجد فواتير طاولات مفتوحة حاليًا. استخدم «وضع الاختبار» لمحاكاة دفعات جديدة.
+            لا توجد فواتير طاولات مفتوحة حاليًا.
           </div>
         ) : (
           <div className="space-y-4">{activeInvoices.map(renderActiveInvoice)}</div>
         )}
       </div>
 
-      {/* إشعارات الأصناف غير المتوفرة المحفوظة محليًا */}
+      {/* إشعارات الأصناف غير المتوفرة */}
       {state.notifications.length > 0 && (
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-red-300 flex items-center gap-2">
               <i className="fa-solid fa-bell-slash" />
-              إشعارات الأصناف غير المتوفرة المحلية ({state.notifications.length})
+              إشعارات الأصناف غير المتوفرة ({state.notifications.length})
             </h3>
             <span className="text-[10px] text-neutral-400">
-              محفوظة محليًا للربط المستقبلي مع QREZA Menu
+              مرتبطة بقاعدة البيانات فقط عند تفعيل جداول الطلبات
             </span>
           </div>
           <div className="grid sm:grid-cols-2 gap-2">

@@ -258,7 +258,7 @@ export function MenuTab({
             {dbSyncStatus === 'loading'
               ? 'جاري تحميل الأقسام والأصناف من Supabase...'
               : dbSyncStatus === 'error'
-                ? dbError || 'تعذر مزامنة المنيو مع قاعدة البيانات (الفواتير المحلية محفوظة ولم تتأثر).'
+                ? dbError || 'تعذر تحميل بيانات المنيو من قاعدة البيانات.'
                 : 'بيانات المنيو متصلة بقاعدة بيانات Supabase (الصور تُحفظ كروابط URL).'}
           </span>
           {onRetrySync && (

@@ -18,9 +18,8 @@ import { OrdersTab } from './components/tabs/OrdersTab';
 import { SettingsTab } from './components/tabs/SettingsTab';
 import { SummaryTab } from './components/tabs/SummaryTab';
 import { TablesTab } from './components/tabs/TablesTab';
-import { TestingTab } from './components/tabs/TestingTab';
 import { isSupabaseConfigured } from './lib/supabaseClient';
-import { authService, buildStatusPreviewAccount } from './services/authService';
+import { authService } from './services/authService';
 import {
   archiveCategory,
   archiveItemSize,
@@ -50,21 +49,7 @@ import {
   updateRestaurantTable,
 } from './services/tablesService';
 import type { TableFormInput } from './services/tablesService';
-import {
-  INVOICES_STORAGE_KEY,
-  LEGACY_STORAGE_KEY,
-  SETTINGS_STORAGE_KEY,
-  createDefaultState,
-  getStatusMeta,
-  loadInvoicesSlice,
-  loadSettingsSlice,
-  loadState,
-  nowTimeStr,
-  persistInvoicesSlice,
-  persistSettingsSlice,
-  persistState,
-  uid,
-} from './constants/adminData';
+import { createDefaultState } from './constants/adminData';
 import type {
   AdminTabKey,
   AfterBillPolicy,
@@ -75,19 +60,12 @@ import type {
 } from './types/admin';
 import type {
   AuthView,
-  RestaurantAccountStatus,
   RestaurantAccountSummary,
 } from './types/auth';
 import {
-  calculateTotals,
-  closeTableInvoice,
-  flattenOrderItems,
   getActiveInvoices,
   getUnprocessedBatches,
-  processBatch,
-  submitBatchToTable,
 } from './utils/invoiceEngine';
-import type { SubmitBatchPayload } from './utils/invoiceEngine';
 
 interface TabConfig {
   key: AdminTabKey;
@@ -102,7 +80,6 @@ const ADMIN_TABS: TabConfig[] = [
   { key: 'modifiers', label: 'مجموعات الإضافات', icon: 'fa-layer-group' },
   { key: 'tables', label: 'الطاولات وQR', icon: 'fa-chair' },
   { key: 'settings', label: 'الخدمات والإعدادات', icon: 'fa-sliders' },
-  { key: 'testing', label: 'وضع الاختبار', icon: 'fa-flask' },
 ];
 
 interface ToastState {
@@ -121,12 +98,7 @@ interface ConfirmState {
 }
 
 export default function App() {
-  const initialLoadRef = useRef<ReturnType<typeof loadState> | null>(null);
-  if (initialLoadRef.current === null) {
-    initialLoadRef.current = loadState();
-  }
-
-  const [appState, setAppState] = useState<AppState>(() => initialLoadRef.current!.state);
+  const [appState, setAppState] = useState<AppState>(() => createDefaultState());
   const stateRef = useRef<AppState>(appState);
   stateRef.current = appState;
 
@@ -137,8 +109,6 @@ export default function App() {
     isSupabaseConfigured ? 'idle' : 'unconfigured',
   );
   const [dbError, setDbError] = useState<string | null>(null);
-  const [lastSubmittedPayload, setLastSubmittedPayload] =
-    useState<SubmitBatchPayload | null>(null);
   const [toast, setToast] = useState<ToastState>({
     visible: false,
     message: '',
@@ -171,17 +141,6 @@ export default function App() {
     };
   }, []);
 
-  // إظهار تنبيه عند الترقية من الإصدار القديم أو عند تلف أحد أقسام التخزين
-  useEffect(() => {
-    const boot = initialLoadRef.current;
-    if (!boot) return;
-    if (boot.warnings.length > 0) {
-      showToast(boot.warnings[0], 'fa-triangle-exclamation');
-    } else if (boot.migratedFromLegacy) {
-      showToast('تمت ترقية البيانات السابقة إلى نظام الفواتير والدفعات (v2)', 'fa-rotate');
-    }
-  }, [showToast]);
-
   // استعادة جلسة Supabase Auth الحقيقية إن كانت متغيرات البيئة مضبوطة
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -212,9 +171,18 @@ export default function App() {
       activeAccount.status === 'approved',
   );
 
+  const resetAppData = useCallback(() => {
+    const empty = createDefaultState();
+    stateRef.current = empty;
+    setAppState(empty);
+    setDbError(null);
+    setDbSyncStatus(isSupabaseConfigured ? 'idle' : 'unconfigured');
+  }, []);
+
   const syncCatalogFromSupabase = useCallback(
-    async (restaurantId: string) => {
-      if (!isSupabaseConfigured || !restaurantId.trim()) return;
+    async (account: RestaurantAccountSummary) => {
+      const restaurantId = account.id;
+      if (!isSupabaseConfigured || !restaurantId || !restaurantId.trim()) return;
       setDbSyncStatus('loading');
       setDbError(null);
 
@@ -229,29 +197,33 @@ export default function App() {
           menuRes.message ||
           modRes.message ||
           tablesRes.message ||
-          'تعذر تحميل بيانات المنيو أو الطاولات من Supabase.';
+          'تعذر تحميل بيانات المطعم من Supabase.';
+        const empty = createDefaultState();
+        empty.settings.restaurantName = account.restaurantName || '';
+        empty.settings.restaurantDesc = account.description || '';
+        empty.settings.bannerUrl = account.bannerUrl || '';
+        stateRef.current = empty;
+        setAppState(empty);
         setDbSyncStatus('error');
         setDbError(msg);
-        showToast(
-          'تعذر تحميل بيانات المنيو من Supabase — الفواتير والطلبات المحلية محفوظة دون تغيير',
-          'fa-triangle-exclamation',
-        );
+        showToast(msg, 'fa-triangle-exclamation');
         return;
       }
 
-      // تحديث المنيو والإضافات وتعريف الطاولات فقط — الطلبات والفواتير والأرشيف لا تُمس إطلاقًا
+      // تحديث البيانات المعروضة من قاعدة البيانات فقط
       setAppState((prev) => {
-        const prevStatusById = new Map(prev.tables.map((t) => [t.id, t.status]));
-        const mergedTables = (tablesRes.data || []).map((t) => ({
-          ...t,
-          status: prevStatusById.get(t.id) || t.status,
-        }));
         const next: AppState = {
           ...prev,
+          settings: {
+            ...prev.settings,
+            restaurantName: account.restaurantName || '',
+            restaurantDesc: account.description || '',
+            bannerUrl: account.bannerUrl || '',
+          },
           categories: menuRes.data?.categories || [],
           items: menuRes.data?.items || [],
           modifierGroups: modRes.data || [],
-          tables: mergedTables,
+          tables: tablesRes.data || [],
         };
         stateRef.current = next;
         return next;
@@ -264,92 +236,19 @@ export default function App() {
 
   useEffect(() => {
     if (authView === 'dashboard' && isDbConnected && activeAccount?.id) {
-      void syncCatalogFromSupabase(activeAccount.id);
+      void syncCatalogFromSupabase(activeAccount);
     }
-  }, [authView, isDbConnected, activeAccount?.id, syncCatalogFromSupabase]);
+  }, [authView, isDbConnected, activeAccount, syncCatalogFromSupabase]);
 
-  const applySettingsUpdate = useCallback(
-    (updater: (prev: AppState) => AppState): boolean => {
-      const next = updater(stateRef.current);
-      stateRef.current = next;
-      setAppState(next);
-      const saved = persistSettingsSlice(next);
-      if (!saved.ok) {
-        showToast(
-          saved.error || 'تعذر حفظ إعدادات المطعم في LocalStorage',
-          'fa-triangle-exclamation',
-        );
-        return false;
-      }
-      return true;
+  const notifyDbTablePending = useCallback(
+    (featureLabel: string) => {
+      showToast(
+        `${featureLabel} غير مرتبطة بجدول في قاعدة البيانات بعد. تم إلغاء التخزين المحلي.`,
+        'fa-circle-info',
+      );
     },
     [showToast],
   );
-
-  const applyInvoicesUpdate = useCallback(
-    (updater: (prev: AppState) => AppState): boolean => {
-      const next = updater(stateRef.current);
-      stateRef.current = next;
-      setAppState(next);
-      const saved = persistInvoicesSlice(next);
-      if (!saved.ok) {
-        showToast(
-          saved.error || 'تعذر حفظ بيانات الفواتير والدفعات في LocalStorage',
-          'fa-triangle-exclamation',
-        );
-        return false;
-      }
-      return true;
-    },
-    [showToast],
-  );
-
-  const applyFullState = useCallback(
-    (next: AppState, mode: 'settings' | 'invoices' | 'both'): boolean => {
-      stateRef.current = next;
-      setAppState(next);
-      const res =
-        mode === 'settings'
-          ? persistSettingsSlice(next)
-          : mode === 'invoices'
-            ? persistInvoicesSlice(next)
-            : persistState(next);
-      if (!res.ok) {
-        showToast(
-          res.error || 'تعذر حفظ البيانات محلياً في LocalStorage',
-          'fa-triangle-exclamation',
-        );
-        return false;
-      }
-      return true;
-    },
-    [showToast],
-  );
-
-  // مزامنة تلقائية بين تبويبات المتصفح لكل قسم تخزين باستقلالية
-  useEffect(() => {
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key === SETTINGS_STORAGE_KEY) {
-        const res = loadSettingsSlice(stateRef.current);
-        if (res.ok) {
-          const merged: AppState = { ...stateRef.current, ...res.slice };
-          stateRef.current = merged;
-          setAppState(merged);
-          showToast('تم تحديث إعدادات المطعم والمنيو من جلسة أخرى', 'fa-rotate');
-        }
-      } else if (e.key === INVOICES_STORAGE_KEY) {
-        const res = loadInvoicesSlice(stateRef.current);
-        if (res.ok) {
-          const merged: AppState = { ...stateRef.current, ...res.slice };
-          stateRef.current = merged;
-          setAppState(merged);
-          showToast('تم تحديث الفواتير والدفعات من جلسة أخرى', 'fa-rotate');
-        }
-      }
-    };
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
-  }, [showToast]);
 
   const askConfirm = useCallback(
     (
@@ -401,235 +300,86 @@ export default function App() {
   ).length;
   const totalAlerts = newBatchesAlertCount + billRequestedAlertCount + waiterAlertCount;
 
-  // إجراءات الطلبات والفواتير والدفعات
+  // إجراءات الطلبات والفواتير والدفعات (تتطلب جداول قاعدة البيانات — بدون تخزين محلي)
   const handleResolveWaiterCall = useCallback(
-    (id: string) => {
-      applyInvoicesUpdate((prev) => ({
-        ...prev,
-        waiterCalls: prev.waiterCalls.map((c) =>
-          c.id === id ? { ...c, status: 'resolved' } : c,
-        ),
-      }));
-      showToast('تم إغلاق استدعاء النادل');
+    (_id: string) => {
+      notifyDbTablePending('استدعاءات النادل');
     },
-    [applyInvoicesUpdate, showToast],
+    [notifyDbTablePending],
   );
 
   const handleUpdateOrderStatus = useCallback(
-    (orderId: string, status: OrderStatusKey) => {
-      if (status === 'closed') return;
-      applyInvoicesUpdate((prev) => ({
-        ...prev,
-        orders: prev.orders.map((o) => (o.id === orderId ? { ...o, status } : o)),
-      }));
-      showToast(`تم تغيير حالة الفاتورة ${orderId} إلى "${getStatusMeta(status).label}"`);
+    (_orderId: string, _status: OrderStatusKey) => {
+      notifyDbTablePending('إدارة الطلبات والفواتير');
     },
-    [applyInvoicesUpdate, showToast],
+    [notifyDbTablePending],
   );
 
   const handleUpdateBatchStatus = useCallback(
-    (orderId: string, batchId: string, status: OrderStatusKey) => {
-      applyInvoicesUpdate((prev) => ({
-        ...prev,
-        orders: prev.orders.map((o) =>
-          o.id === orderId
-            ? {
-                ...o,
-                batches: o.batches.map((b) =>
-                  b.id === batchId ? { ...b, status } : b,
-                ),
-              }
-            : o,
-        ),
-      }));
-      showToast('تم تحديث حالة الدفعة');
+    (_orderId: string, _batchId: string, _status: OrderStatusKey) => {
+      notifyDbTablePending('إدارة الدفعات');
     },
-    [applyInvoicesUpdate, showToast],
+    [notifyDbTablePending],
   );
 
   const handleProcessBatch = useCallback(
-    (invoiceId: string, batchId: string, unavailableCartItemIds: string[]) => {
-      const result = processBatch(
-        stateRef.current,
-        invoiceId,
-        batchId,
-        unavailableCartItemIds,
-      );
-
-      if (result.error) {
-        showToast(result.error, 'fa-triangle-exclamation');
-        return;
-      }
-
-      if (result.alreadyProcessed) {
-        showToast(
-          'تمت معالجة هذه الدفعة سابقًا — لا يمكن إعادة المعالجة أو تكرار الخصم',
-          'fa-shield-halved',
-        );
-        return;
-      }
-
-      applyFullState(result.state, 'invoices');
-      const unavailCount = result.newNotifications.length;
-      if (unavailCount > 0) {
-        showToast(
-          `تم بدء تجهيز الدفعة #${result.batch?.batchNumber} وتسجيل ${unavailCount} صنف غير متوفر مع خصم قيمته وحفظ إشعار محلي`,
-          'fa-fire-burner',
-        );
-      } else {
-        showToast(
-          `تم بدء تجهيز جميع أصناف الدفعة #${result.batch?.batchNumber}`,
-          'fa-fire-burner',
-        );
-      }
+    (_invoiceId: string, _batchId: string, _unavailableCartItemIds: string[]) => {
+      notifyDbTablePending('معالجة الدفعات');
     },
-    [applyFullState, showToast],
+    [notifyDbTablePending],
   );
 
   const handleReopenOrder = useCallback(
-    (orderId: string) => {
-      handleUpdateOrderStatus(orderId, 'preparing');
+    (_orderId: string) => {
+      notifyDbTablePending('إعادة فتح الفواتير');
     },
-    [handleUpdateOrderStatus],
+    [notifyDbTablePending],
   );
 
   const handleCloseInvoice = useCallback(
-    (invoiceId: string) => {
-      const current = stateRef.current;
-      const invoice = current.orders.find((o) => o.id === invoiceId);
-      if (!invoice) {
-        showToast('الفاتورة غير موجودة', 'fa-triangle-exclamation');
-        return;
-      }
-
-      const unprocessedCount = getUnprocessedBatches(invoice).length;
-      if (unprocessedCount > 0) {
-        showToast(
-          `لا يمكن إغلاق الحساب: يوجد ${unprocessedCount} دفعات جديدة لم تتم معالجتها بعد`,
-          'fa-triangle-exclamation',
-        );
-        return;
-      }
-
-      const allItems = flattenOrderItems(invoice);
-      const totals = calculateTotals(current, allItems, invoice.couponCode);
-
-      const summaryDetails = (
-        <div className="p-3 rounded-2xl bg-obsidian/90 border border-gold/25 space-y-1.5 text-[11px]">
-          <div className="flex justify-between">
-            <span className="text-neutral-400">رقم الفاتورة / الطاولة:</span>
-            <strong className="text-white">
-              {invoice.id} — طاولة {invoice.tableNumber} (دورة #{invoice.cycleNumber || 1})
-            </strong>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-neutral-400">عدد الدفعات / الأصناف:</span>
-            <strong className="text-white">
-              {invoice.batches.length} دفعات / {allItems.length} أصناف
-            </strong>
-          </div>
-          {totals.unavailableDiscount > 0 && (
-            <div className="flex justify-between">
-              <span className="text-neutral-400">
-                خصم الأصناف غير المتوفرة ({totals.unavailableItemCount}):
-              </span>
-              <strong className="text-red-300">-{totals.unavailableDiscount} ج.م</strong>
-            </div>
-          )}
-          <div className="flex justify-between pt-1.5 border-t border-gold/20 text-xs">
-            <span className="text-gold-light font-bold">إجمالي المبلغ المستحق:</span>
-            <strong className="text-gold-light font-extrabold">
-              {totals.grandTotal} ج.م
-            </strong>
-          </div>
-        </div>
-      );
-
-      askConfirm(
-        'تأكيد إغلاق الحساب',
-        `سيتم حفظ نسخة نهائية ثابتة من فاتورة الطاولة ${invoice.tableNumber} في الأرشيف وتحرير الطاولة لبدء دورة جديدة.`,
-        () => {
-          const result = closeTableInvoice(stateRef.current, invoiceId);
-          if (result.blocked) {
-            if (result.reason === 'unprocessed_batches') {
-              showToast(
-                `لا يمكن إغلاق الحساب: يوجد ${result.unprocessedCount} دفعات جديدة غير معالجة`,
-                'fa-triangle-exclamation',
-              );
-            } else {
-              showToast('تم إغلاق الفاتورة مسبقًا', 'fa-circle-info');
-            }
-            return;
-          }
-          // تحديث الفواتير وحالة الطاولة المحررة معًا
-          applyFullState(result.state, 'both');
-          showToast(
-            `تم إغلاق الفاتورة ${invoiceId} وحفظها في الأرشيف بإجمالي ${result.snapshot?.totals.grandTotal ?? 0} ج.م`,
-          );
-        },
-        { details: summaryDetails, confirmLabel: 'تأكيد إغلاق الحساب' },
-      );
+    (_invoiceId: string) => {
+      notifyDbTablePending('إغلاق وأرشفة الفواتير');
     },
-    [applyFullState, askConfirm, showToast],
+    [notifyDbTablePending],
   );
 
-  // إجراءات إدارة المنيو
+  // إجراءات إدارة المنيو (قاعدة بيانات Supabase فقط)
   const handleAddCategory = useCallback(() => {
-    applySettingsUpdate((prev) => {
-      const nextOrder = prev.categories.length + 1;
-      return {
-        ...prev,
-        categories: [
-          ...prev.categories,
-          {
-            id: uid('cat'),
-            titleAr: `قسم جديد ${nextOrder}`,
-            titleEn: 'New Section',
-            icon: 'fa-star',
-            order: nextOrder,
-          },
-        ],
-      };
-    });
-    showToast('تمت إضافة قسم جديد');
-  }, [applySettingsUpdate, showToast]);
+    showToast(
+      'يتطلب إضافة قسم جديد الاتصال الفعلي بقاعدة بيانات Supabase بحساب مطعم معتمد.',
+      'fa-circle-info',
+    );
+  }, [showToast]);
 
   const handleDeleteCategory = useCallback(
     (id: string) => {
-      askConfirm(
-        isDbConnected ? 'أرشفة القسم' : 'حذف القسم',
-        isDbConnected
-          ? 'هل أنت متأكد من أرشفة هذا القسم؟'
-          : 'هل أنت متأكد من حذف هذا القسم؟',
-        () => {
-          if (isDbConnected && activeAccount?.id) {
-            void (async () => {
-              const res = await archiveCategory(activeAccount.id!, id);
-              if (!res.ok) {
-                showToast(res.message || 'تعذر أرشفة القسم', 'fa-triangle-exclamation');
-                return;
-              }
-              setAppState((prev) => {
-                const next = {
-                  ...prev,
-                  categories: prev.categories.filter((c) => c.id !== id),
-                };
-                stateRef.current = next;
-                return next;
-              });
-              showToast('تمت أرشفة القسم بنجاح');
-            })();
+      if (!isDbConnected || !activeAccount?.id) {
+        showToast(
+          'يتطلب أرشفة القسم الاتصال الفعلي بقاعدة بيانات Supabase.',
+          'fa-circle-info',
+        );
+        return;
+      }
+      askConfirm('أرشفة القسم', 'هل أنت متأكد من أرشفة هذا القسم؟', () => {
+        void (async () => {
+          const res = await archiveCategory(activeAccount.id!, id);
+          if (!res.ok) {
+            showToast(res.message || 'تعذر أرشفة القسم', 'fa-triangle-exclamation');
             return;
           }
-          applySettingsUpdate((prev) => ({
-            ...prev,
-            categories: prev.categories.filter((c) => c.id !== id),
-          }));
-          showToast('تم حذف القسم');
-        },
-      );
+          setAppState((prev) => {
+            const next = {
+              ...prev,
+              categories: prev.categories.filter((c) => c.id !== id),
+            };
+            stateRef.current = next;
+            return next;
+          });
+          showToast('تمت أرشفة القسم بنجاح');
+        })();
+      });
     },
-    [activeAccount?.id, applySettingsUpdate, askConfirm, isDbConnected, showToast],
+    [activeAccount?.id, askConfirm, isDbConnected, showToast],
   );
 
   const handleSaveCategory = useCallback(
@@ -658,34 +408,11 @@ export default function App() {
   );
 
   const handleAddItem = useCallback(() => {
-    if (!stateRef.current.categories[0]?.id) return;
-    applySettingsUpdate((prev) => {
-      const firstCat = prev.categories[0]?.id;
-      if (!firstCat) return prev;
-      return {
-        ...prev,
-        items: [
-          {
-            id: uid('it'),
-            categoryId: firstCat,
-            order: 0,
-            name: 'صنف تجريبي جديد',
-            desc: 'وصف الصنف التجريبي الجديد المضاف من لوحة الإدارة.',
-            price: 95,
-            prepTime: '10 دقائق',
-            available: true,
-            outOfStock: false,
-            availableHours: 'طوال اليوم',
-            img: 'https://images.unsplash.com/photo-1504674900247-0877df9cc836?auto=format&fit=crop&w=400&q=80',
-            sizes: [],
-            modifierGroupIds: [],
-          },
-          ...prev.items,
-        ],
-      };
-    });
-    showToast('تمت إضافة صنف جديد للمنيو');
-  }, [applySettingsUpdate, showToast]);
+    showToast(
+      'يتطلب إضافة صنف جديد الاتصال الفعلي بقاعدة بيانات Supabase بحساب مطعم معتمد.',
+      'fa-circle-info',
+    );
+  }, [showToast]);
 
   const handleSaveItem = useCallback(
     async (
@@ -799,123 +526,110 @@ export default function App() {
 
   const handleDeleteItem = useCallback(
     (id: string) => {
-      askConfirm(
-        isDbConnected ? 'أرشفة الصنف' : 'حذف الصنف',
-        isDbConnected
-          ? 'هل أنت متأكد من أرشفة هذا الصنف؟'
-          : 'هل أنت متأكد من حذف هذا الصنف نهائياً؟',
-        () => {
-          if (isDbConnected && activeAccount?.id) {
-            void (async () => {
-              const res = await archiveMenuItem(activeAccount.id!, id);
-              if (!res.ok) {
-                showToast(res.message || 'تعذر أرشفة الصنف', 'fa-triangle-exclamation');
-                return;
-              }
-              setAppState((prev) => {
-                const next = {
-                  ...prev,
-                  items: prev.items.filter((i) => i.id !== id),
-                };
-                stateRef.current = next;
-                return next;
-              });
-              showToast('تمت أرشفة الصنف');
-            })();
+      if (!isDbConnected || !activeAccount?.id) {
+        showToast(
+          'يتطلب أرشفة الصنف الاتصال الفعلي بقاعدة بيانات Supabase.',
+          'fa-circle-info',
+        );
+        return;
+      }
+      askConfirm('أرشفة الصنف', 'هل أنت متأكد من أرشفة هذا الصنف؟', () => {
+        void (async () => {
+          const res = await archiveMenuItem(activeAccount.id!, id);
+          if (!res.ok) {
+            showToast(res.message || 'تعذر أرشفة الصنف', 'fa-triangle-exclamation');
             return;
           }
-          applySettingsUpdate((prev) => ({
-            ...prev,
-            items: prev.items.filter((i) => i.id !== id),
-          }));
-          showToast('تم حذف الصنف');
-        },
-      );
+          setAppState((prev) => {
+            const next = {
+              ...prev,
+              items: prev.items.filter((i) => i.id !== id),
+            };
+            stateRef.current = next;
+            return next;
+          });
+          showToast('تمت أرشفة الصنف');
+        })();
+      });
     },
-    [activeAccount?.id, applySettingsUpdate, askConfirm, isDbConnected, showToast],
+    [activeAccount?.id, askConfirm, isDbConnected, showToast],
   );
 
   const handleToggleItemFlag = useCallback(
     (itemId: string, flag: 'available' | 'outOfStock') => {
-      if (isDbConnected && activeAccount?.id) {
-        const target = stateRef.current.items.find((it) => it.id === itemId);
-        if (!target) return;
-        const nextVal = !target[flag];
-        void (async () => {
-          const res = await updateMenuItem(
-            activeAccount.id!,
-            itemId,
-            flag === 'available' ? { available: nextVal } : { outOfStock: nextVal },
-            target.sizes,
-            target.modifierGroupIds,
-          );
-          if (!res.ok || !res.data) {
-            showToast(res.message || 'تعذر تحديث حالة الصنف', 'fa-triangle-exclamation');
-            return;
-          }
-          const updated = res.data;
-          setAppState((prev) => {
-            const next = {
-              ...prev,
-              items: prev.items.map((it) => (it.id === itemId ? updated : it)),
-            };
-            stateRef.current = next;
-            return next;
-          });
-          showToast('تم تحديث حالة الصنف');
-        })();
+      if (!isDbConnected || !activeAccount?.id) {
+        showToast(
+          'يتطلب تحديث حالة الصنف الاتصال الفعلي بقاعدة بيانات Supabase.',
+          'fa-circle-info',
+        );
         return;
       }
-      applySettingsUpdate((prev) => ({
-        ...prev,
-        items: prev.items.map((it) =>
-          it.id === itemId ? { ...it, [flag]: !it[flag] } : it,
-        ),
-      }));
-      showToast('تم تحديث حالة الصنف');
+      const target = stateRef.current.items.find((it) => it.id === itemId);
+      if (!target) return;
+      const nextVal = !target[flag];
+      void (async () => {
+        const res = await updateMenuItem(
+          activeAccount.id!,
+          itemId,
+          flag === 'available' ? { available: nextVal } : { outOfStock: nextVal },
+          target.sizes,
+          target.modifierGroupIds,
+        );
+        if (!res.ok || !res.data) {
+          showToast(res.message || 'تعذر تحديث حالة الصنف', 'fa-triangle-exclamation');
+          return;
+        }
+        const updated = res.data;
+        setAppState((prev) => {
+          const next = {
+            ...prev,
+            items: prev.items.map((it) => (it.id === itemId ? updated : it)),
+          };
+          stateRef.current = next;
+          return next;
+        });
+        showToast('تم تحديث حالة الصنف');
+      })();
     },
-    [activeAccount?.id, applySettingsUpdate, isDbConnected, showToast],
+    [activeAccount?.id, isDbConnected, showToast],
   );
 
-  // إجراءات مجموعات الإضافات
+  // إجراءات مجموعات الإضافات (قاعدة بيانات Supabase فقط)
   const handleToggleModifierGroup = useCallback(
     (id: string) => {
-      if (isDbConnected && activeAccount?.id) {
-        const target = stateRef.current.modifierGroups.find((g) => g.id === id);
-        if (!target) return;
-        void (async () => {
-          const res = await updateModifierGroup(
-            activeAccount.id!,
-            id,
-            { active: !target.active },
-            target.options,
-          );
-          if (!res.ok || !res.data) {
-            showToast(res.message || 'تعذر تحديث حالة المجموعة', 'fa-triangle-exclamation');
-            return;
-          }
-          const updated = res.data;
-          setAppState((prev) => {
-            const next = {
-              ...prev,
-              modifierGroups: prev.modifierGroups.map((g) => (g.id === id ? updated : g)),
-            };
-            stateRef.current = next;
-            return next;
-          });
-          showToast('تم تحديث حالة المجموعة');
-        })();
+      if (!isDbConnected || !activeAccount?.id) {
+        showToast(
+          'يتطلب تحديث حالة المجموعة الاتصال الفعلي بقاعدة بيانات Supabase.',
+          'fa-circle-info',
+        );
         return;
       }
-      applySettingsUpdate((prev) => ({
-        ...prev,
-        modifierGroups: prev.modifierGroups.map((g) =>
-          g.id === id ? { ...g, active: !g.active } : g,
-        ),
-      }));
-      showToast('تم تحديث حالة المجموعة');
+      const target = stateRef.current.modifierGroups.find((g) => g.id === id);
+      if (!target) return;
+      void (async () => {
+        const res = await updateModifierGroup(
+          activeAccount.id!,
+          id,
+          { active: !target.active },
+          target.options,
+        );
+        if (!res.ok || !res.data) {
+          showToast(res.message || 'تعذر تحديث حالة المجموعة', 'fa-triangle-exclamation');
+          return;
+        }
+        const updated = res.data;
+        setAppState((prev) => {
+          const next = {
+            ...prev,
+            modifierGroups: prev.modifierGroups.map((g) => (g.id === id ? updated : g)),
+          };
+          stateRef.current = next;
+          return next;
+        });
+        showToast('تم تحديث حالة المجموعة');
+      })();
     },
-    [activeAccount?.id, applySettingsUpdate, isDbConnected, showToast],
+    [activeAccount?.id, isDbConnected, showToast],
   );
 
   const handleSaveModifierGroup = useCallback(
@@ -1036,27 +750,11 @@ export default function App() {
 
   // إجراءات الطاولات
   const handleAddTable = useCallback(() => {
-    const usedNumbers = new Set(stateRef.current.tables.map((t) => t.number));
-    let candidate = Math.floor(15 + Math.random() * 50);
-    while (usedNumbers.has(String(candidate))) {
-      candidate += 1;
-    }
-    const num = String(candidate);
-    applySettingsUpdate((prev) => ({
-      ...prev,
-      tables: [
-        ...prev.tables,
-        {
-          id: uid('t'),
-          number: num,
-          name: `طاولة ${num} (جديدة)`,
-          seats: 4,
-          status: 'available',
-        },
-      ],
-    }));
-    showToast(`تمت إضافة طاولة ${num}`);
-  }, [applySettingsUpdate, showToast]);
+    showToast(
+      'يتطلب إضافة طاولة جديدة وربط كارت QR الاتصال الفعلي بقاعدة بيانات Supabase.',
+      'fa-circle-info',
+    );
+  }, [showToast]);
 
   const handleSaveTable = useCallback(
     async (input: TableFormInput, editingId?: string): Promise<boolean> => {
@@ -1138,276 +836,42 @@ export default function App() {
     [showToast],
   );
 
-  // إجراءات الإعدادات
+  // إجراءات الإعدادات (تتطلب جدول إعدادات المطعم في Supabase — بدون تخزين محلي)
   const handleToggleFeature = useCallback(
-    (key: keyof FeatureFlags, value: boolean) => {
-      applySettingsUpdate((prev) => ({
-        ...prev,
-        settings: {
-          ...prev.settings,
-          features: {
-            ...prev.settings.features,
-            [key]: value,
-          },
-        },
-      }));
-      showToast('تم تحديث إعداد الخدمة');
+    (_key: keyof FeatureFlags, _value: boolean) => {
+      notifyDbTablePending('إعدادات الخدمات');
     },
-    [applySettingsUpdate, showToast],
+    [notifyDbTablePending],
   );
 
   const handleUpdatePricing = useCallback(
-    <K extends keyof PricingSettings>(key: K, value: PricingSettings[K]) => {
-      applySettingsUpdate((prev) => ({
-        ...prev,
-        settings: {
-          ...prev.settings,
-          pricing: {
-            ...prev.settings.pricing,
-            [key]: value,
-          },
-        },
-      }));
-      showToast('تم تحديث إعدادات الحسابات');
+    <K extends keyof PricingSettings>(_key: K, _value: PricingSettings[K]) => {
+      notifyDbTablePending('إعدادات الأسعار والضرائب');
     },
-    [applySettingsUpdate, showToast],
+    [notifyDbTablePending],
   );
 
   const handleToggleIsOpen = useCallback(
-    (isOpen: boolean) => {
-      applySettingsUpdate((prev) => ({
-        ...prev,
-        settings: {
-          ...prev.settings,
-          isOpen,
-        },
-      }));
-      showToast('تم تحديث حالة المطعم');
+    (_isOpen: boolean) => {
+      notifyDbTablePending('حالة فتح المطعم');
     },
-    [applySettingsUpdate, showToast],
+    [notifyDbTablePending],
   );
 
   const handleUpdateAfterBillPolicy = useCallback(
-    (afterBillPolicy: AfterBillPolicy) => {
-      applySettingsUpdate((prev) => ({
-        ...prev,
-        settings: {
-          ...prev.settings,
-          afterBillPolicy,
-        },
-      }));
-      showToast('تم تحديث سياسة ما بعد الفاتورة');
+    (_afterBillPolicy: AfterBillPolicy) => {
+      notifyDbTablePending('سياسة ما بعد الفاتورة');
     },
-    [applySettingsUpdate, showToast],
+    [notifyDbTablePending],
   );
-
-  // إجراءات وضع الاختبار (تستهدف الطاولة المختارة فقط)
-  const handleSimSendBatch = useCallback(
-    (tableId: string, visitorLabel: string, preset: 'first' | 'second') => {
-      const current = stateRef.current;
-      const items = current.items;
-      if (items.length === 0) return;
-
-      const selectedItems =
-        preset === 'first'
-          ? [
-              {
-                itemId: items[0].id,
-                name: items[0].name,
-                img: items[0].img,
-                sizeName: items[0].sizes[0]?.name || null,
-                unitPrice: items[0].price,
-                qty: 1,
-                modifiers: [],
-                note: 'طلب محاكاة — الدفعة الأولى',
-              },
-              ...(items[1]
-                ? [
-                    {
-                      itemId: items[1].id,
-                      name: items[1].name,
-                      img: items[1].img,
-                      sizeName: items[1].sizes[0]?.name || null,
-                      unitPrice: items[1].price,
-                      qty: 1,
-                      modifiers: [],
-                      note: '',
-                    },
-                  ]
-                : []),
-            ]
-          : [
-              {
-                itemId: (items[4] || items[2] || items[0]).id,
-                name: (items[4] || items[2] || items[0]).name,
-                img: (items[4] || items[2] || items[0]).img,
-                sizeName: null,
-                unitPrice: (items[4] || items[2] || items[0]).price,
-                qty: 1,
-                modifiers: [],
-                note: `طلب إضافي من ${visitorLabel}`,
-              },
-            ];
-
-      const payload: SubmitBatchPayload = {
-        tableId,
-        idempotencyKey: uid(`idem_t${tableId}_${preset}`),
-        sourceLabel: visitorLabel,
-        items: selectedItems,
-      };
-
-      const res = submitBatchToTable(current, payload);
-      if (res.error) {
-        showToast(res.error, 'fa-triangle-exclamation');
-        return;
-      }
-      if (res.duplicate) {
-        showToast('تم منع تكرار الدفعة بنفس مفتاح Idempotency', 'fa-shield-halved');
-        return;
-      }
-
-      setLastSubmittedPayload(payload);
-      applyFullState(res.state, 'both');
-      showToast(
-        res.createdNewInvoice
-          ? `تم فتح فاتورة جديدة ${res.invoice?.id} للطاولة ${res.invoice?.tableNumber} وإرسال الدفعة #${res.batch?.batchNumber}`
-          : `تمت إضافة الدفعة #${res.batch?.batchNumber} إلى الفاتورة النشطة ${res.invoice?.id}`,
-      );
-    },
-    [applyFullState, showToast],
-  );
-
-  const handleSimDuplicateLastBatch = useCallback(() => {
-    if (!lastSubmittedPayload) {
-      showToast('أرسل دفعة أولاً ثم اختبر منع التكرار', 'fa-circle-info');
-      return;
-    }
-    const res = submitBatchToTable(stateRef.current, lastSubmittedPayload);
-    if (res.duplicate) {
-      showToast(
-        `تم منع تكرار الدفعة بنجاح (Idempotency Key: ${lastSubmittedPayload.idempotencyKey.slice(0, 20)})`,
-        'fa-shield-halved',
-      );
-      return;
-    }
-    applyFullState(res.state, 'both');
-    showToast('تم إرسال الدفعة', 'fa-circle-info');
-  }, [applyFullState, lastSubmittedPayload, showToast]);
-
-  const handleSimReplacementBatch = useCallback(
-    (tableId: string) => {
-      const current = stateRef.current;
-      const targetNotification = current.notifications.find(
-        (n) => n.tableId === tableId && !n.replacementBatchId,
-      );
-      if (!targetNotification) {
-        showToast(
-          'لا توجد إشعارات نقص بدون بديل على هذه الطاولة حاليًا',
-          'fa-circle-info',
-        );
-        return;
-      }
-
-      const fallbackItem =
-        current.items.find((it) => it.id !== targetNotification.itemId && !it.outOfStock) ||
-        current.items[0];
-      if (!fallbackItem) return;
-
-      const payload: SubmitBatchPayload = {
-        tableId,
-        idempotencyKey: uid(`idem_repl_${targetNotification.id}`),
-        sourceLabel: `بديل (${targetNotification.itemName})`,
-        replacesNotificationId: targetNotification.id,
-        items: [
-          {
-            itemId: fallbackItem.id,
-            name: fallbackItem.name,
-            img: fallbackItem.img,
-            sizeName: fallbackItem.sizes[0]?.name || null,
-            unitPrice: fallbackItem.price,
-            qty: targetNotification.qty,
-            modifiers: [],
-            note: `بديل للصنف غير المتوفر: ${targetNotification.itemName}`,
-          },
-        ],
-      };
-
-      const res = submitBatchToTable(current, payload);
-      if (res.error || res.duplicate) {
-        showToast(res.error || 'تم منع تكرار الدفعة البديلة', 'fa-shield-halved');
-        return;
-      }
-      setLastSubmittedPayload(payload);
-      applyFullState(res.state, 'both');
-      showToast(
-        `تم إرسال طلب بديل كدفعة مستقلة #${res.batch?.batchNumber} مع الاحتفاظ بالدفعة الأصلية وإشعار النقص`,
-        'fa-arrows-rotate',
-      );
-    },
-    [applyFullState, showToast],
-  );
-
-  const handleSimWaiterCall = useCallback(() => {
-    applyInvoicesUpdate((prev) => ({
-      ...prev,
-      waiterCalls: [
-        {
-          id: uid('wc'),
-          tableId: 't_3',
-          tableName: 'طاولة 3 (VIP)',
-          reason: 'طلب إضافي',
-          note: 'محاكاة من وضع الاختبار',
-          createdAt: nowTimeStr(),
-          status: 'pending',
-        },
-        ...prev.waiterCalls,
-      ],
-    }));
-    showToast('تم إنشاء استدعاء نادل تجريبي');
-  }, [applyInvoicesUpdate, showToast]);
-
-  const handleResetAllDemoData = useCallback(() => {
-    askConfirm(
-      'إعادة ضبط النموذج',
-      'سيتم حذف جميع الفواتير والدفعات والأرشيف والتعديلات الحالية والعودة إلى البيانات الافتراضية لـ QREZA Restaurant. هل أنت متأكد؟',
-      () => {
-        try {
-          localStorage.removeItem(SETTINGS_STORAGE_KEY);
-          localStorage.removeItem(INVOICES_STORAGE_KEY);
-          localStorage.removeItem(LEGACY_STORAGE_KEY);
-        } catch {
-          // ignore storage removal errors
-        }
-        setLastSubmittedPayload(null);
-        const defaults = createDefaultState();
-        applyFullState(defaults, 'both');
-        showToast('تمت إعادة ضبط النموذج إلى البيانات الافتراضية');
-      },
-    );
-  }, [applyFullState, askConfirm, showToast]);
 
   const getTabButtonClass = (tabKey: AdminTabKey): string => {
     const isAct = currentAdminTab === tabKey;
-    if (tabKey === 'testing' && isAct) {
-      return 'admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-red-600 text-white shadow';
-    }
     if (isAct) {
       return 'admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-gold text-obsidian shadow';
     }
-    if (tabKey === 'testing') {
-      return 'admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-red-500/35 text-red-300 hover:border-red-400';
-    }
     return 'admin-tab-btn shrink-0 px-4 py-2 rounded-xl text-xs font-bold transition-all bg-charcoal border border-gold/25 text-neutral-300 hover:border-gold/60';
   };
-
-  const handlePreviewStatus = useCallback(
-    (status: RestaurantAccountStatus) => {
-      const previewAccount = buildStatusPreviewAccount(status);
-      setActiveAccount(previewAccount);
-      setAuthView('status');
-    },
-    [],
-  );
 
   const getDashboardBlockMessage = useCallback(
     (account: RestaurantAccountSummary | null): string => {
@@ -1455,9 +919,10 @@ export default function App() {
   const handleSignOut = useCallback(async () => {
     await authService.signOut();
     setActiveAccount(null);
+    resetAppData();
     setAuthView('login');
     showToast('تم تسجيل الخروج والعودة إلى شاشة الدخول', 'fa-right-from-bracket');
-  }, [showToast]);
+  }, [resetAppData, showToast]);
 
   const canEnterDashboard =
     authView === 'dashboard' && authService.canAccessDashboard(activeAccount);
@@ -1526,8 +991,6 @@ export default function App() {
           title={shellMeta.title}
           subtitle={shellMeta.subtitle}
           icon={shellMeta.icon}
-          activePreviewStatus={authView === 'status' ? activeAccount?.status ?? null : null}
-          onPreviewStatus={handlePreviewStatus}
         >
           {authView === 'login' && (
             <LoginView
@@ -1563,6 +1026,7 @@ export default function App() {
               account={activeAccount}
               onBackToLogin={() => {
                 setActiveAccount(null);
+                resetAppData();
                 setAuthView('login');
               }}
             />
@@ -1573,6 +1037,7 @@ export default function App() {
               onEnterDashboard={handleEnterDashboard}
               onBackToLogin={() => {
                 setActiveAccount(null);
+                resetAppData();
                 setAuthView('login');
               }}
             />
@@ -1583,6 +1048,7 @@ export default function App() {
               onNavigateRegister={() => setAuthView('register')}
               onBackToLogin={() => {
                 setActiveAccount(null);
+                resetAppData();
                 setAuthView('login');
               }}
             />
@@ -1592,6 +1058,7 @@ export default function App() {
               account={activeAccount}
               onBackToLogin={() => {
                 setActiveAccount(null);
+                resetAppData();
                 setAuthView('login');
               }}
             />
@@ -1613,7 +1080,12 @@ export default function App() {
             <div>
               <h2 className="text-xl font-bold text-gold-gradient flex items-center gap-2">
                 <i className="fa-solid fa-store text-gold" />
-                <span>لوحة إدارة المطعم — {appState.settings.restaurantName}</span>
+                <span>
+                  لوحة إدارة المطعم —{' '}
+                  {activeAccount?.restaurantName ||
+                    appState.settings.restaurantName ||
+                    'QREZA Restaurant'}
+                </span>
               </h2>
               <p className="text-xs text-neutral-400 mt-0.5">
                 إدارة الطلبات، المنيو، الطاولات، الإضافات، والإعدادات المالية.
@@ -1632,8 +1104,14 @@ export default function App() {
               <span className="px-3 py-1 rounded-full bg-gold/10 border border-gold/35 text-gold-light text-[11px] font-bold">
                 <i className="fa-solid fa-database ml-1" />
                 {dbSyncStatus === 'ready'
-                  ? 'Supabase + LocalStorage'
-                  : 'LocalStorage نشط'}
+                  ? 'متصل بقاعدة البيانات (Supabase)'
+                  : dbSyncStatus === 'loading'
+                    ? 'جاري التحميل من قاعدة البيانات...'
+                    : dbSyncStatus === 'error'
+                      ? 'تعذر الاتصال بقاعدة البيانات'
+                      : dbSyncStatus === 'unconfigured'
+                        ? 'قاعدة البيانات غير مهيّأة'
+                        : 'قاعدة البيانات فقط'}
               </span>
               <button
                 type="button"
@@ -1683,7 +1161,7 @@ export default function App() {
                 dbError={dbError}
                 onRetrySync={
                   isDbConnected && activeAccount?.id
-                    ? () => void syncCatalogFromSupabase(activeAccount.id!)
+                    ? () => void syncCatalogFromSupabase(activeAccount)
                     : undefined
                 }
                 onAddCategory={handleAddCategory}
@@ -1730,18 +1208,6 @@ export default function App() {
                 onUpdatePricing={handleUpdatePricing}
                 onToggleIsOpen={handleToggleIsOpen}
                 onUpdateAfterBillPolicy={handleUpdateAfterBillPolicy}
-              />
-            )}
-            {currentAdminTab === 'testing' && (
-              <TestingTab
-                state={appState}
-                lastIdempotencyKey={lastSubmittedPayload?.idempotencyKey ?? null}
-                onSimSendBatch={handleSimSendBatch}
-                onSimDuplicateLastBatch={handleSimDuplicateLastBatch}
-                onSimReplacementBatch={handleSimReplacementBatch}
-                onSimWaiterCall={handleSimWaiterCall}
-                onNotifyCustomerLinkUnavailable={handleNotifyCustomerLinkUnavailable}
-                onResetAllDemoData={handleResetAllDemoData}
               />
             )}
           </div>

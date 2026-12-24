@@ -4,8 +4,7 @@ export type AdminTabKey =
   | 'menu'
   | 'modifiers'
   | 'tables'
-  | 'settings'
-  | 'testing';
+  | 'settings';
 
 export type OrderStatusKey =
   | 'new'
