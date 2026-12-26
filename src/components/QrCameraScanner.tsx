@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
-import { parseScannedQrCardId } from '../utils/qrCardParser';
+import { parseScannedQrPayload } from '../utils/qrCardParser';
+import type { ParsedQrCard } from '../utils/qrCardParser';
 
 interface QrCameraScannerProps {
-  onScan: (qrCardId: string) => void;
+  onScan: (parsed: ParsedQrCard) => void;
   onCancel?: () => void;
 }
 
@@ -97,14 +98,14 @@ export function QrCameraScanner({ onScan, onCancel }: QrCameraScannerProps) {
               });
 
               if (decoded?.data) {
-                const parsed = parseScannedQrCardId(decoded.data);
-                if (parsed.ok && parsed.qrCardId) {
+                const parsed = parseScannedQrPayload(decoded.data);
+                if (parsed.ok && parsed.rawPayload) {
                   stopCamera();
-                  onScan(parsed.qrCardId);
+                  onScan(parsed);
                   return;
                 }
                 setLastInvalidHint(
-                  parsed.error || 'الكود الممسوح لا يحتوي على معرّف كارت QR صالح.',
+                  parsed.error || 'الكود الممسوح لا يحتوي على معرّف أو رمز بطاقة QR صالح.',
                 );
               }
             }

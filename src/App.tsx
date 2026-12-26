@@ -43,10 +43,12 @@ import {
 } from './services/modifierService';
 import type { ModifierGroupFormInput } from './services/modifierService';
 import {
-  createRestaurantTable,
+  ATOMIC_BIND_ACTIVATE_RPC_NAME,
+  bindAndActivateRestaurantTableCard,
   fetchRestaurantTables,
   setTableArchivedState,
   updateRestaurantTable,
+  validateRestaurantTableQrScan,
 } from './services/tablesService';
 import type { TableFormInput } from './services/tablesService';
 import { createDefaultState } from './constants/adminData';
@@ -756,30 +758,90 @@ export default function App() {
     );
   }, [showToast]);
 
+  const handleValidateTableQrScan = useCallback(
+    async (rawQrPayload: string) => {
+      if (!isDbConnected || !activeAccount?.id) {
+        return {
+          ok: false,
+          errorCode: 'AUTH_REQUIRED',
+          message: 'يتطلب التحقق من بطاقة QR تسجيل الدخول بحساب مطعم معتمد.',
+        };
+      }
+      return validateRestaurantTableQrScan(rawQrPayload);
+    },
+    [activeAccount?.id, isDbConnected],
+  );
+
   const handleSaveTable = useCallback(
     async (input: TableFormInput, editingId?: string): Promise<boolean> => {
       if (!isDbConnected || !activeAccount?.id) return false;
       const existing = editingId
         ? stateRef.current.tables.find((t) => t.id === editingId)
         : undefined;
-      const res = editingId
-        ? await updateRestaurantTable(
-            activeAccount.id,
-            editingId,
-            input,
-            existing?.status || 'available',
-          )
-        : await createRestaurantTable(activeAccount.id, input);
 
-      if (!res.ok || !res.data) {
+      // تعديل البيانات الوصفية فقط لطاولة قائمة (دون المساس بـ qr_card_id)
+      if (editingId && !input.validatedCardId && !input.qrPayload) {
+        const res = await updateRestaurantTable(
+          activeAccount.id,
+          editingId,
+          {
+            tableNumber: input.tableNumber,
+            tableName: input.tableName,
+            seats: input.seats,
+            sortOrder: input.sortOrder,
+            isActive: input.isActive,
+          },
+          existing?.status || 'available',
+        );
+        if (!res.ok || !res.data) {
+          showToast(res.message || 'تعذر تحديث بيانات الطاولة', 'fa-triangle-exclamation');
+          return false;
+        }
+        const saved = res.data;
+        setAppState((prev) => {
+          const next = {
+            ...prev,
+            tables: prev.tables.map((t) => (t.id === editingId ? saved : t)),
+          };
+          stateRef.current = next;
+          return next;
+        });
+        showToast('تم تحديث بيانات الطاولة دون تغيير بطاقة QR');
+        return true;
+      }
+
+      // إضافة طاولة جديدة أو تغيير بطاقة QR: مسار التحقق + الربط والتفعيل الذري فقط
+      if (!input.validatedCardId || !input.qrPayload || !input.idempotencyKey) {
         showToast(
-          res.message || 'تعذر حفظ تعريف الطاولة أو ربط كارت QR',
+          'يجب مسح بطاقة QR وإتمام التحقق المركزي قبل حفظ الربط.',
           'fa-triangle-exclamation',
         );
         return false;
       }
 
-      const saved = res.data;
+      const bindRes = await bindAndActivateRestaurantTableCard(activeAccount.id, {
+        editingTableId: editingId || null,
+        tableNumber: input.tableNumber,
+        tableName: input.tableName,
+        seats: input.seats,
+        sortOrder: input.sortOrder,
+        isActive: input.isActive,
+        qrPayload: input.qrPayload,
+        validatedCardId: input.validatedCardId,
+        idempotencyKey: input.idempotencyKey,
+        existingTables: stateRef.current.tables,
+      });
+
+      if (!bindRes.ok || !bindRes.data) {
+        showToast(
+          bindRes.message ||
+            'عملية الربط والتفعيل الذرية غير متاحة أو فشلت — لم يتم اعتبار الحفظ ناجحًا.',
+          'fa-triangle-exclamation',
+        );
+        return false;
+      }
+
+      const saved = bindRes.data.table;
       setAppState((prev) => {
         const tables = editingId
           ? prev.tables.map((t) => (t.id === editingId ? saved : t))
@@ -788,7 +850,11 @@ export default function App() {
         stateRef.current = next;
         return next;
       });
-      showToast(editingId ? 'تم تحديث تعريف الطاولة' : 'تمت إضافة الطاولة في قاعدة البيانات');
+      showToast(
+        editingId
+          ? 'تم استبدال البطاقة وتفعيلها بنجاح'
+          : 'تم ربط الطاولة وتفعيل بطاقة QR بنجاح',
+      );
       return true;
     },
     [activeAccount?.id, isDbConnected, showToast],
@@ -1194,7 +1260,9 @@ export default function App() {
                 state={appState}
                 dbSyncStatus={dbSyncStatus}
                 dbError={dbError}
+                isAtomicBindAvailable={Boolean(ATOMIC_BIND_ACTIVATE_RPC_NAME)}
                 onAddTable={handleAddTable}
+                onValidateQrScan={isDbConnected ? handleValidateTableQrScan : undefined}
                 onSaveTable={isDbConnected ? handleSaveTable : undefined}
                 onToggleArchiveTable={isDbConnected ? handleToggleArchiveTable : undefined}
                 onNotifyCustomerLinkUnavailable={handleNotifyCustomerLinkUnavailable}
