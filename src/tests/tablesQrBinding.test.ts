@@ -1,270 +1,288 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   ATOMIC_BIND_ACTIVATE_RPC_NAME,
-  VALIDATE_QR_SCAN_RPC_NAME,
+  BIND_RPC_ERROR_MESSAGES,
   _clearInFlightBindLocksForTests,
   bindAndActivateRestaurantTableCard,
+  buildBindRequestFingerprint,
   createRestaurantTable,
-  validateRestaurantTableQrScan,
+  generateBindIdempotencyKey,
+  translateBindRpcError,
 } from '../services/tablesService';
 import type { TableQrRpcAdapter } from '../services/tablesService';
 import type { TableInfo } from '../types/admin';
-
-function assertEqual<T>(actual: T, expected: T, message: string): void {
-  if (actual !== expected) {
-    throw new Error(`${message} | expected=${String(expected)} actual=${String(actual)}`);
-  }
-}
 
 async function runTablesQrBindingTests(): Promise<void> {
   const results: string[] = [];
   const restId = '11111111-1111-4111-8111-111111111111';
   const cardUuid = '550e8400-e29b-41d4-a716-446655440000';
-  const tableUuid = '22222222-2222-4222-8222-222222222222';
-  const otherTableUuid = '33333333-3333-4333-8333-333333333333';
-  const hexToken64 = 'f0e1d2c3'.repeat(8); // 64 hex chars
-  const fullUrl = `https://qreza.app/q?token=${hexToken64}`;
+  const existingEmptyTableId = '22222222-2222-4222-8222-222222222222';
+  const existingLinkedTableId = '33333333-3333-4333-8333-333333333333';
+  const newTableId = '44444444-4444-4444-8444-444444444444';
+  const hexToken64 = 'f0e1d2c3'.repeat(8);
+  const fullQrUrl = `https://qreza.app/q?token=${hexToken64}`;
 
   const existingTables: TableInfo[] = [
     {
-      id: tableUuid,
-      number: '1',
-      name: 'طاولة 1',
+      id: existingEmptyTableId,
+      number: '10',
+      name: 'طاولة التراس',
+      seats: 6,
+      sortOrder: 3,
+      isActive: true,
+      status: 'available',
+      qrCardId: null,
+    },
+    {
+      id: existingLinkedTableId,
+      number: '11',
+      name: 'طاولة VIP',
       seats: 4,
+      sortOrder: 4,
+      isActive: true,
       status: 'available',
       qrCardId: cardUuid,
     },
   ];
 
-  // التأكد أن اسم RPC الذرية ما زال null افتراضيًا لمنع نجاح كاذب أو ربط غير ذري
-  assertEqual(
+  // التأكد من اسم RPC الذرية المنشورة بالضبط
+  assert.equal(
     ATOMIC_BIND_ACTIVATE_RPC_NAME,
-    null,
-    'ATOMIC_BIND_ACTIVATE_RPC_NAME must remain null until server RPC exists',
-  );
-  assertEqual(
-    VALIDATE_QR_SCAN_RPC_NAME,
-    'validate_restaurant_table_qr_scan',
-    'exact validation RPC name required',
+    'bind_and_activate_restaurant_table_qr_v1',
+    'ATOMIC_BIND_ACTIVATE_RPC_NAME must match published Supabase RPC',
   );
 
-  // 1. مسح QR صحيح لبطاقة مطعم متاحة
-  let capturedRpcName = '';
+  // 1. إضافة طاولة جديدة ببطاقة QR صالحة + مطابقة المعاملات التسعة حرفيًا
+  let capturedFn = '';
   let capturedArgs: Record<string, unknown> = {};
-  const validAdapter: TableQrRpcAdapter = {
+  let callCount = 0;
+  const key1 = generateBindIdempotencyKey();
+  const successNewAdapter: TableQrRpcAdapter = {
     async callRpc(fnName, args) {
-      capturedRpcName = fnName;
+      callCount += 1;
+      capturedFn = fnName;
       capturedArgs = args;
       return {
-        data: [
-          {
-            is_valid: true,
-            card_id: cardUuid.toUpperCase(),
-            service_code: 'restaurant',
-            card_status: 'issued',
-            is_already_bound: false,
-            bound_table_id: null,
-          },
-        ],
+        data: {
+          success: true,
+          table_id: newTableId,
+          restaurant_id: restId,
+          qr_card_id: cardUuid,
+          card_status: 'active',
+          activated_at: '2026-12-26T12:00:00Z',
+          idempotency_key: String(args.p_idempotency_key),
+        },
         error: null,
       };
     },
   };
-  const r1 = await validateRestaurantTableQrScan(hexToken64, {
-    adapter: validAdapter,
-    skipConfigCheck: true,
-  });
-  assertEqual(capturedRpcName, 'validate_restaurant_table_qr_scan', 'calls exact RPC');
-  assertEqual(capturedArgs.p_qr_payload, hexToken64, 'passes p_qr_payload verbatim');
-  assertEqual(r1.ok, true, 'valid restaurant card must pass');
-  assertEqual(r1.data?.cardId, cardUuid, 'returns strict lowercase UUID from server');
-  assertEqual(r1.data?.serviceCode, 'restaurant', 'service restaurant confirmed');
-  results.push('PASS #1: التحقق المركزي الصحيح لبطاقة مطعم متاحة واستخراج UUID من الخادم');
 
-  // 2. إدخال QR token خام (64 Hex) مباشرة لعملية الربط — مرفوض قبل الوصول للخادم
-  const r2 = await bindAndActivateRestaurantTableCard(
+  const r1 = await bindAndActivateRestaurantTableCard(
     restId,
     {
       tableNumber: '5',
-      tableName: 'طاولة 5',
+      tableName: 'طاولة الحديقة',
       seats: 4,
-      qrPayload: hexToken64,
-      validatedCardId: hexToken64,
-      idempotencyKey: 'key_raw_token',
+      sortOrder: 5,
+      isActive: true,
+      qrPayload: fullQrUrl,
+      idempotencyKey: key1,
     },
-    { atomicBindRpcName: 'mock_atomic_bind', skipConfigCheck: true },
+    { adapter: successNewAdapter, skipConfigCheck: true },
   );
-  assertEqual(r2.ok, false, 'raw 64-hex token must be rejected as qr_card_id');
-  assertEqual(r2.errorCode, 'INVALID_UUID', 'must return INVALID_UUID');
+  assert.equal(callCount, 1, 'RPC called exactly once');
+  assert.equal(capturedFn, 'bind_and_activate_restaurant_table_qr_v1');
+  assert.deepEqual(
+    Object.keys(capturedArgs).sort(),
+    [
+      'p_idempotency_key',
+      'p_is_active',
+      'p_qr_payload',
+      'p_restaurant_id',
+      'p_seats',
+      'p_sort_order',
+      'p_table_id',
+      'p_table_name',
+      'p_table_number',
+    ].sort(),
+    'exact 9 RPC arguments with no p_qr_card_id',
+  );
+  assert.equal(capturedArgs.p_qr_payload, fullQrUrl);
+  assert.equal(capturedArgs.p_restaurant_id, restId);
+  assert.equal(capturedArgs.p_idempotency_key, key1);
+  assert.equal(capturedArgs.p_table_id, null);
+  assert.equal(capturedArgs.p_table_number, '5');
+  assert.equal(capturedArgs.p_table_name, 'طاولة الحديقة');
+  assert.equal(capturedArgs.p_seats, 4);
+  assert.equal(capturedArgs.p_sort_order, 5);
+  assert.equal(capturedArgs.p_is_active, true);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.data?.success, true);
+  assert.equal(r1.data?.tableId, newTableId);
+  assert.equal(r1.data?.qrCardId, cardUuid);
+  assert.equal(r1.data?.cardStatus, 'active');
+  assert.equal(r1.data?.idempotencyKey, key1);
+  results.push('PASS #1: إضافة طاولة جديدة ببطاقة QR صالحة ومطابقة المعاملات التسعة حرفيًا');
 
-  const r2Direct = await createRestaurantTable(restId, {
-    tableNumber: '5',
-    tableName: 'طاولة 5',
-    seats: 4,
-    qrPayload: hexToken64,
-    validatedCardId: hexToken64,
-  });
-  assertEqual(r2Direct.ok, false, 'direct createRestaurantTable blocks QR bind');
-  assertEqual(r2Direct.errorCode, 'UNSAFE_QR_BIND_BLOCKED', 'must block unsafe direct QR bind');
-  results.push('PASS #2: منع تمرير QR token الخام (64 Hex) إلى عمود UUID أو عبر الإدراج المباشر');
-
-  // 3. مسح رابط QR كامل وتمريره كما هو للتحقق المركزي
-  const r3 = await validateRestaurantTableQrScan(fullUrl, {
-    adapter: validAdapter,
-    skipConfigCheck: true,
-  });
-  assertEqual(r3.ok, true, 'full QR url validated via server');
-  assertEqual(capturedArgs.p_qr_payload, fullUrl, 'full url passed as p_qr_payload');
-  assertEqual(r3.data?.cardId, cardUuid, 'uuid came from server only');
-  results.push('PASS #3: تمرير رابط QR الكامل للتحقق المركزي واستخراج card_id من الخادم');
-
-  // 4. خادم يعيد card_id غير صالح (token خام 64 hex أو نص عشوائي)
-  const badUuidAdapter: TableQrRpcAdapter = {
-    async callRpc() {
-      return {
-        data: {
-          is_valid: true,
-          card_id: hexToken64,
-          service_code: 'restaurant',
-          card_status: 'issued',
-          is_already_bound: false,
-        },
-        error: null,
-      };
-    },
-  };
-  const r4 = await validateRestaurantTableQrScan(hexToken64, {
-    adapter: badUuidAdapter,
-    skipConfigCheck: true,
-  });
-  assertEqual(r4.ok, false, 'non-UUID card_id from server must be rejected');
-  assertEqual(r4.errorCode, 'INVALID_SERVER_CARD_UUID', 'error code INVALID_SERVER_CARD_UUID');
-  results.push('PASS #4: رفض أي card_id غير UUID حتى لو عاد من الخادم');
-
-  // 5. مسح QR غير معروف (صف فارغ)
-  const unknownAdapter: TableQrRpcAdapter = {
-    async callRpc() {
-      return { data: [], error: null };
-    },
-  };
-  const r5 = await validateRestaurantTableQrScan(hexToken64, {
-    adapter: unknownAdapter,
-    skipConfigCheck: true,
-  });
-  assertEqual(r5.ok, false, 'unknown QR rejected');
-  assertEqual(r5.errorCode, 'QR_NOT_FOUND', 'error code QR_NOT_FOUND');
-  results.push('PASS #5: رفض كارت QR غير معروف');
-
-  // 6. مسح بطاقة سيارة
-  const carAdapter: TableQrRpcAdapter = {
-    async callRpc() {
-      return {
-        data: {
-          is_valid: true,
-          card_id: cardUuid,
-          service_code: 'car',
-          card_status: 'issued',
-          is_already_bound: false,
-        },
-        error: null,
-      };
-    },
-  };
-  const r6 = await validateRestaurantTableQrScan(hexToken64, {
-    adapter: carAdapter,
-    skipConfigCheck: true,
-  });
-  assertEqual(r6.ok, false, 'car card must be rejected');
-  assertEqual(r6.errorCode, 'QR_WRONG_SERVICE', 'error code QR_WRONG_SERVICE');
-  results.push('PASS #6: رفض بطاقة سيارة في نظام المطاعم');
-
-  // 7. مسح بطاقة شخصية
-  const personalAdapter: TableQrRpcAdapter = {
-    async callRpc() {
-      return {
-        data: {
-          is_valid: true,
-          card_id: cardUuid,
-          service_code: 'personal',
-          card_status: 'issued',
-          is_already_bound: false,
-        },
-        error: null,
-      };
-    },
-  };
-  const r7 = await validateRestaurantTableQrScan(hexToken64, {
-    adapter: personalAdapter,
-    skipConfigCheck: true,
-  });
-  assertEqual(r7.ok, false, 'personal card must be rejected');
-  assertEqual(r7.errorCode, 'QR_WRONG_SERVICE', 'error code QR_WRONG_SERVICE');
-  results.push('PASS #7: رفض بطاقة شخصية في نظام المطاعم');
-
-  // 8. محاولة ربط بطاقة مطعم مرتبطة مسبقًا
-  const boundAdapter: TableQrRpcAdapter = {
-    async callRpc() {
-      return {
-        data: {
-          is_valid: true,
-          card_id: cardUuid,
-          service_code: 'restaurant',
-          card_status: 'active',
-          is_already_bound: true,
-          bound_table_id: otherTableUuid,
-        },
-        error: null,
-      };
-    },
-  };
-  const r8 = await validateRestaurantTableQrScan(hexToken64, {
-    adapter: boundAdapter,
-    skipConfigCheck: true,
-  });
-  assertEqual(r8.ok, false, 'already bound card must be rejected');
-  assertEqual(r8.errorCode, 'QR_ALREADY_BOUND', 'error code QR_ALREADY_BOUND');
-  results.push('PASS #8: رفض بطاقة مطعم مرتبطة مسبقًا');
-
-  // 9. محاولة ربط نفس البطاقة بطاولتين ضمن المطعم
-  const r9 = await bindAndActivateRestaurantTableCard(
+  // 2. ربط بطاقة بطاولة موجودة فارغة: p_table_id مُرسَل و p_table_number = null دون تغيير بيانات الطاولة
+  capturedArgs = {};
+  const key2 = generateBindIdempotencyKey();
+  const r2 = await bindAndActivateRestaurantTableCard(
     restId,
     {
-      tableNumber: '2',
-      tableName: 'طاولة 2',
-      seats: 4,
+      editingTableId: existingEmptyTableId,
+      tableNumber: '999', // يجب تجاهله وإرسال null
+      tableName: 'اسم معدّل يجب تجاهله',
+      seats: 12,
+      sortOrder: 99,
+      isActive: false,
       qrPayload: hexToken64,
-      validatedCardId: cardUuid,
-      idempotencyKey: 'key_dup_table',
+      idempotencyKey: key2,
       existingTables,
     },
-    { atomicBindRpcName: 'mock_atomic_bind', skipConfigCheck: true },
+    { adapter: successNewAdapter, skipConfigCheck: true },
   );
-  assertEqual(r9.ok, false, 'duplicate card across two tables must be rejected');
-  assertEqual(r9.errorCode, 'QR_ALREADY_BOUND', 'error code QR_ALREADY_BOUND');
-  results.push('PASS #9: منع ربط نفس البطاقة بطاولتين');
+  assert.equal(r2.ok, true);
+  assert.equal(capturedArgs.p_table_id, existingEmptyTableId);
+  assert.equal(capturedArgs.p_table_number, null, 'p_table_number must be null for existing table');
+  assert.equal(capturedArgs.p_table_name, 'طاولة التراس', 'keeps existing table_name');
+  assert.equal(capturedArgs.p_seats, 6, 'keeps existing seats');
+  assert.equal(capturedArgs.p_sort_order, 3, 'keeps existing sort_order');
+  assert.equal(capturedArgs.p_is_active, true, 'keeps existing is_active');
+  assert.equal(capturedArgs.p_qr_payload, hexToken64, 'passes raw QR payload verbatim');
+  results.push('PASS #2: ربط بطاقة بطاولة موجودة فارغة مع p_table_number=null وحفظ بياناتها دون تغيير');
 
-  // 10. النقر المزدوج المتزامن (in-flight lock)
+  // helper لاختبار أكواد الأخطاء
+  const makeErrorAdapter = (code: string): TableQrRpcAdapter => ({
+    async callRpc() {
+      return { data: null, error: { code: 'P0001', message: code } };
+    },
+  });
+
+  // 3. رفض بطاقة غير موجودة
+  const r3 = await bindAndActivateRestaurantTableCard(
+    restId,
+    {
+      tableNumber: '6',
+      tableName: 'طاولة 6',
+      seats: 4,
+      qrPayload: hexToken64,
+      idempotencyKey: generateBindIdempotencyKey(),
+    },
+    { adapter: makeErrorAdapter('qr_card_not_found'), skipConfigCheck: true },
+  );
+  assert.equal(r3.ok, false);
+  assert.equal(r3.errorCode, 'qr_card_not_found');
+  assert.equal(r3.message, BIND_RPC_ERROR_MESSAGES.qr_card_not_found);
+  results.push('PASS #3: رفض بطاقة غير موجودة (qr_card_not_found)');
+
+  // 4. رفض بطاقة من خدمة أخرى
+  const r4 = await bindAndActivateRestaurantTableCard(
+    restId,
+    {
+      tableNumber: '6',
+      tableName: 'طاولة 6',
+      seats: 4,
+      qrPayload: hexToken64,
+      idempotencyKey: generateBindIdempotencyKey(),
+    },
+    { adapter: makeErrorAdapter('qr_card_service_mismatch'), skipConfigCheck: true },
+  );
+  assert.equal(r4.ok, false);
+  assert.equal(r4.errorCode, 'qr_card_service_mismatch');
+  assert.equal(r4.message, BIND_RPC_ERROR_MESSAGES.qr_card_service_mismatch);
+  results.push('PASS #4: رفض بطاقة من خدمة أخرى (qr_card_service_mismatch)');
+
+  // 5. رفض بطاقة مستخدمة أو غير متاحة
+  const r5 = await bindAndActivateRestaurantTableCard(
+    restId,
+    {
+      tableNumber: '6',
+      tableName: 'طاولة 6',
+      seats: 4,
+      qrPayload: hexToken64,
+      idempotencyKey: generateBindIdempotencyKey(),
+    },
+    { adapter: makeErrorAdapter('qr_card_not_available'), skipConfigCheck: true },
+  );
+  assert.equal(r5.ok, false);
+  assert.equal(r5.errorCode, 'qr_card_not_available');
+  assert.equal(r5.message, BIND_RPC_ERROR_MESSAGES.qr_card_not_available);
+  results.push('PASS #5: رفض بطاقة مستخدمة أو غير متاحة (qr_card_not_available)');
+
+  // 6. رفض ربط بطاقة مرتبطة بطاولة أخرى
+  const r6 = await bindAndActivateRestaurantTableCard(
+    restId,
+    {
+      tableNumber: '7',
+      tableName: 'طاولة 7',
+      seats: 4,
+      qrPayload: hexToken64,
+      idempotencyKey: generateBindIdempotencyKey(),
+    },
+    { adapter: makeErrorAdapter('qr_card_already_assigned'), skipConfigCheck: true },
+  );
+  assert.equal(r6.ok, false);
+  assert.equal(r6.errorCode, 'qr_card_already_assigned');
+  assert.equal(r6.message, BIND_RPC_ERROR_MESSAGES.qr_card_already_assigned);
+  results.push('PASS #6: رفض ربط بطاقة مرتبطة بطاولة أخرى (qr_card_already_assigned)');
+
+  // 7. رفض ربط بطاقة بطاولة مرتبطة مسبقًا (من الواجهة ومن RPC)
+  let linkedRpcCalled = false;
+  const spyAdapter: TableQrRpcAdapter = {
+    async callRpc() {
+      linkedRpcCalled = true;
+      return { data: null, error: null };
+    },
+  };
+  const r7Client = await bindAndActivateRestaurantTableCard(
+    restId,
+    {
+      editingTableId: existingLinkedTableId,
+      seats: 4,
+      qrPayload: hexToken64,
+      idempotencyKey: generateBindIdempotencyKey(),
+      existingTables,
+    },
+    { adapter: spyAdapter, skipConfigCheck: true },
+  );
+  assert.equal(r7Client.ok, false);
+  assert.equal(r7Client.errorCode, 'restaurant_table_already_has_qr_card');
+  assert.equal(linkedRpcCalled, false, 'must block replacing QR on already linked table');
+
+  const r7Server = await bindAndActivateRestaurantTableCard(
+    restId,
+    {
+      editingTableId: existingEmptyTableId,
+      seats: 4,
+      qrPayload: hexToken64,
+      idempotencyKey: generateBindIdempotencyKey(),
+    },
+    { adapter: makeErrorAdapter('restaurant_table_already_has_qr_card'), skipConfigCheck: true },
+  );
+  assert.equal(r7Server.ok, false);
+  assert.equal(r7Server.errorCode, 'restaurant_table_already_has_qr_card');
+  results.push('PASS #7: رفض ربط بطاقة بطاولة مرتبطة مسبقًا (restaurant_table_already_has_qr_card)');
+
+  // 8. منع النقر المزدوج المتزامن
   _clearInFlightBindLocksForTests();
   let resolveSlow!: () => void;
+  const slowKey = generateBindIdempotencyKey();
   const slowAdapter: TableQrRpcAdapter = {
-    callRpc() {
+    callRpc(_fn, args) {
       return new Promise((resolve) => {
         resolveSlow = () =>
           resolve({
             data: {
-              table: {
-                id: otherTableUuid,
-                restaurant_id: restId,
-                table_number: '3',
-                table_name: 'طاولة 3',
-                seats: 4,
-                qr_card_id: cardUuid,
-                sort_order: 3,
-                is_active: true,
-                archived_at: null,
-              },
-              card_id: cardUuid,
+              success: true,
+              table_id: newTableId,
+              restaurant_id: restId,
+              qr_card_id: cardUuid,
               card_status: 'active',
-              activated_at: '2026-12-26T10:00:00Z',
+              activated_at: '2026-12-26T12:05:00Z',
+              idempotency_key: String(args.p_idempotency_key),
             },
             error: null,
           });
@@ -274,129 +292,221 @@ async function runTablesQrBindingTests(): Promise<void> {
   const firstCall = bindAndActivateRestaurantTableCard(
     restId,
     {
-      tableNumber: '3',
-      tableName: 'طاولة 3',
+      tableNumber: '8',
+      tableName: 'طاولة 8',
       seats: 4,
       qrPayload: hexToken64,
-      validatedCardId: cardUuid,
-      idempotencyKey: 'key_double_click',
+      idempotencyKey: slowKey,
     },
-    { adapter: slowAdapter, atomicBindRpcName: 'mock_atomic_bind', skipConfigCheck: true },
+    { adapter: slowAdapter, skipConfigCheck: true },
   );
   const secondCall = await bindAndActivateRestaurantTableCard(
     restId,
     {
-      tableNumber: '3',
-      tableName: 'طاولة 3',
+      tableNumber: '8',
+      tableName: 'طاولة 8',
       seats: 4,
       qrPayload: hexToken64,
-      validatedCardId: cardUuid,
-      idempotencyKey: 'key_double_click',
+      idempotencyKey: slowKey,
     },
-    { adapter: slowAdapter, atomicBindRpcName: 'mock_atomic_bind', skipConfigCheck: true },
+    { adapter: slowAdapter, skipConfigCheck: true },
   );
-  assertEqual(secondCall.ok, false, 'concurrent double click must be blocked');
-  assertEqual(secondCall.errorCode, 'DUPLICATE_IN_FLIGHT', 'DUPLICATE_IN_FLIGHT');
+  assert.equal(secondCall.ok, false);
+  assert.equal(secondCall.errorCode, 'DUPLICATE_IN_FLIGHT');
   resolveSlow();
   const firstRes = await firstCall;
-  assertEqual(firstRes.ok, true, 'first call completes once server confirms active + activated_at');
-  assertEqual(firstRes.data?.cardStatus, 'active', 'card status active');
-  results.push('PASS #10: منع النقر المزدوج المتزامن وتأكيد النجاح الكامل مع active + activated_at');
+  assert.equal(firstRes.ok, true);
+  assert.equal(firstRes.data?.cardStatus, 'active');
+  results.push('PASS #8: منع النقر المزدوج المتزامن (DUPLICATE_IN_FLIGHT)');
 
-  // 11. فشل التحقق المركزي (خطأ RPC / شبكة)
-  const failingValidationAdapter: TableQrRpcAdapter = {
-    async callRpc() {
-      return { data: null, error: { code: '42501', message: 'permission denied' } };
-    },
-  };
-  const r11 = await validateRestaurantTableQrScan(hexToken64, {
-    adapter: failingValidationAdapter,
-    skipConfigCheck: true,
-  });
-  assertEqual(r11.ok, false, 'central validation RPC failure rejected');
-  assertEqual(r11.errorCode, 'RLS_DENIED', 'error translated safely');
-  results.push('PASS #11: معالجة فشل التحقق المركزي دون تجاوزه');
-
-  // 12. عدم توفر RPC الذرية أو فشلها أو نقص تفعيل البطاقة
-  const r12Unavailable = await bindAndActivateRestaurantTableCard(restId, {
-    tableNumber: '4',
-    tableName: 'طاولة 4',
-    seats: 4,
-    qrPayload: hexToken64,
-    validatedCardId: cardUuid,
-    idempotencyKey: 'key_no_rpc',
-  });
-  assertEqual(r12Unavailable.ok, false, 'must block when atomic RPC unavailable');
-  assertEqual(
-    r12Unavailable.errorCode,
-    'ATOMIC_BIND_RPC_UNAVAILABLE',
-    'ATOMIC_BIND_RPC_UNAVAILABLE',
-  );
-
-  const failingBindAdapter: TableQrRpcAdapter = {
-    async callRpc() {
-      return { data: null, error: { code: '23505', details: 'Key (qr_card_id) already exists' } };
-    },
-  };
-  const r12Fail = await bindAndActivateRestaurantTableCard(
-    restId,
-    {
-      tableNumber: '4',
-      tableName: 'طاولة 4',
-      seats: 4,
-      qrPayload: hexToken64,
-      validatedCardId: cardUuid,
-      idempotencyKey: 'key_fail_rpc',
-    },
-    { adapter: failingBindAdapter, atomicBindRpcName: 'mock_atomic_bind', skipConfigCheck: true },
-  );
-  assertEqual(r12Fail.ok, false, 'server bind error fails cleanly');
-  assertEqual(r12Fail.errorCode, 'CONFLICT', 'duplicate constraint translated');
-  results.push('PASS #12: إيقاف الحفظ عند غياب أو فشل RPC الذرية');
-
-  // 13. منع النجاح الكاذب إذا أنشئت الطاولة دون تأكيد active + activated_at
-  const incompleteActivationAdapter: TableQrRpcAdapter = {
-    async callRpc() {
+  // 9. إعادة المحاولة بنفس idempotency key بعد انقطاع الشبكة + تغيير البصمة عند تغيير الطلب
+  const retryKey = generateBindIdempotencyKey();
+  const sentKeys: string[] = [];
+  let attempt = 0;
+  const flakyAdapter: TableQrRpcAdapter = {
+    async callRpc(_fn, args) {
+      attempt += 1;
+      sentKeys.push(String(args.p_idempotency_key));
+      if (attempt === 1) {
+        return { data: null, error: { message: 'Failed to fetch' } };
+      }
       return {
         data: {
-          table: {
-            id: otherTableUuid,
-            restaurant_id: restId,
-            table_number: '6',
-            table_name: 'طاولة 6',
-            seats: 4,
-            qr_card_id: cardUuid,
-            sort_order: 6,
-            is_active: true,
-            archived_at: null,
-          },
-          card_id: cardUuid,
-          card_status: 'issued', // لم تُفعّل إلى active!
-          activated_at: null,
+          success: true,
+          table_id: newTableId,
+          restaurant_id: restId,
+          qr_card_id: cardUuid,
+          card_status: 'active',
+          activated_at: '2026-12-26T12:10:00Z',
+          idempotency_key: String(args.p_idempotency_key),
         },
         error: null,
       };
     },
   };
-  const r13 = await bindAndActivateRestaurantTableCard(
+  const r9Fail = await bindAndActivateRestaurantTableCard(
     restId,
     {
-      tableNumber: '6',
-      tableName: 'طاولة 6',
+      tableNumber: '9',
+      tableName: 'طاولة 9',
       seats: 4,
       qrPayload: hexToken64,
-      validatedCardId: cardUuid,
-      idempotencyKey: 'key_incomplete_activation',
+      idempotencyKey: retryKey,
     },
-    {
-      adapter: incompleteActivationAdapter,
-      atomicBindRpcName: 'mock_atomic_bind',
-      skipConfigCheck: true,
-    },
+    { adapter: flakyAdapter, skipConfigCheck: true },
   );
-  assertEqual(r13.ok, false, 'incomplete activation must NOT return success');
-  assertEqual(r13.errorCode, 'BIND_ACTIVATION_INCOMPLETE', 'BIND_ACTIVATION_INCOMPLETE');
-  results.push('PASS #13: منع عرض نجاح كاذب عند غياب تفعيل البطاقة (active + activated_at)');
+  assert.equal(r9Fail.ok, false);
+  assert.equal(r9Fail.isAmbiguousNetworkError, true, 'network disconnect flagged ambiguous');
+
+  const r9Retry = await bindAndActivateRestaurantTableCard(
+    restId,
+    {
+      tableNumber: '9',
+      tableName: 'طاولة 9',
+      seats: 4,
+      qrPayload: hexToken64,
+      idempotencyKey: retryKey,
+    },
+    { adapter: flakyAdapter, skipConfigCheck: true },
+  );
+  assert.equal(r9Retry.ok, true);
+  assert.deepEqual(sentKeys, [retryKey, retryKey], 'reused exact same idempotency_key');
+
+  const fpA = buildBindRequestFingerprint({
+    restaurantId: restId,
+    tableId: null,
+    tableNumber: '9',
+    tableName: 'طاولة 9',
+    seats: 4,
+    sortOrder: 1,
+    isActive: true,
+    qrPayload: hexToken64,
+  });
+  const fpB = buildBindRequestFingerprint({
+    restaurantId: restId,
+    tableId: null,
+    tableNumber: '10',
+    tableName: 'طاولة 9',
+    seats: 4,
+    sortOrder: 1,
+    isActive: true,
+    qrPayload: hexToken64,
+  });
+  assert.notEqual(fpA, fpB, 'changed request produces a different fingerprint');
+  results.push('PASS #9: إعادة المحاولة بنفس idempotency key عند انقطاع الشبكة وتوليد بصمة مختلفة عند تغيّر الطلب');
+
+  // 10. تعديل بيانات طاولة دون تغيير QR (التحقق الثابت من عدم لمس qr_card_id)
+  const tablesServiceSrc = fs.readFileSync(path.resolve('src/services/tablesService.ts'), 'utf8');
+  const updateFnSlice = tablesServiceSrc.slice(
+    tablesServiceSrc.indexOf('export async function updateRestaurantTable'),
+    tablesServiceSrc.indexOf('export async function setTableArchivedState'),
+  );
+  assert.equal(
+    updateFnSlice.includes('patch.qr_card_id'),
+    false,
+    'updateRestaurantTable must never mutate qr_card_id',
+  );
+  assert.equal(
+    updateFnSlice.includes("from('qr_cards')"),
+    false,
+    'updateRestaurantTable must never touch qr_cards',
+  );
+  results.push('PASS #10: تعديل بيانات طاولة دون تغيير QR (لا يلمس qr_card_id أو qr_cards)');
+
+  // 11. عدم حدوث INSERT أو UPDATE منفصل لربط البطاقة خارج RPC + عدم استدعاء RPC التحقق القديمة من الواجهة
+  const r11Direct = await createRestaurantTable(restId, {
+    tableNumber: '12',
+    tableName: 'طاولة 12',
+    seats: 4,
+    qrPayload: hexToken64,
+  });
+  assert.equal(r11Direct.ok, false);
+  assert.equal(r11Direct.errorCode, 'UNSAFE_QR_BIND_BLOCKED');
+
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  const tabSrc = fs.readFileSync(path.resolve('src/components/tabs/TablesTab.tsx'), 'utf8');
+  for (const [label, src] of [
+    ['App.tsx', appSrc],
+    ['TablesTab.tsx', tabSrc],
+    ['tablesService.ts', tablesServiceSrc],
+  ] as const) {
+    assert.equal(
+      src.includes("from('qr_cards')"),
+      false,
+      `${label} must not directly query/update qr_cards`,
+    );
+    assert.equal(
+      src.includes("from('card_activations')"),
+      false,
+      `${label} must not use card_activations`,
+    );
+  }
+  assert.equal(
+    appSrc.includes('validateRestaurantTableQrScan'),
+    false,
+    'App.tsx must not invoke deprecated validation RPC',
+  );
+  assert.equal(
+    appSrc.includes('createRestaurantTable'),
+    false,
+    'App.tsx must not insert tables outside atomic RPC',
+  );
+  assert.equal(
+    tabSrc.includes('onValidateQrScan'),
+    false,
+    'TablesTab.tsx must not require deprecated validation RPC',
+  );
+
+  // تحقق إضافي: جميع أكواد الأخطاء الـ 13 مترجمة بوضوح + منع نجاح كاذب عند success !== true
+  const all13Codes = [
+    'authentication_required',
+    'restaurant_access_denied',
+    'restaurant_not_found',
+    'restaurant_not_eligible_for_table_qr_binding',
+    'restaurant_service_not_active_or_invalid',
+    'invalid_qr_payload',
+    'qr_card_not_found',
+    'qr_card_service_mismatch',
+    'qr_card_not_available',
+    'qr_card_already_assigned',
+    'restaurant_table_already_has_qr_card',
+    'restaurant_table_not_found_or_archived',
+    'idempotency_key_reused_with_different_request',
+  ];
+  for (const code of all13Codes) {
+    const t = translateBindRpcError({ message: code });
+    assert.equal(t.code, code, `error code ${code} must be recognized`);
+    assert.ok(t.message.trim().length > 10, `error code ${code} must have Arabic message`);
+  }
+
+  const falseSuccessAdapter: TableQrRpcAdapter = {
+    async callRpc() {
+      return {
+        data: {
+          success: false,
+          table_id: newTableId,
+          restaurant_id: restId,
+          qr_card_id: cardUuid,
+          card_status: 'active',
+          activated_at: '2026-12-26T12:15:00Z',
+        },
+        error: null,
+      };
+    },
+  };
+  const rFalseSuccess = await bindAndActivateRestaurantTableCard(
+    restId,
+    {
+      tableNumber: '13',
+      tableName: 'طاولة 13',
+      seats: 4,
+      qrPayload: hexToken64,
+      idempotencyKey: generateBindIdempotencyKey(),
+    },
+    { adapter: falseSuccessAdapter, skipConfigCheck: true },
+  );
+  assert.equal(rFalseSuccess.ok, false, 'must reject when data.success !== true');
+  results.push('PASS #11: عدم وجود INSERT/UPDATE مباشر أو card_activations أو RPC التحقق القديمة + تحقق جميع الأكواد الـ 13');
 
   for (const line of results) console.log(line);
   console.log(`SUMMARY: ${results.length}/${results.length} passed`);

@@ -9,18 +9,23 @@ import {
 import { QrCameraScanner } from '../QrCameraScanner';
 import type { ParsedQrCard } from '../../utils/qrCardParser';
 import type { AppState, TableInfo, TableStatus } from '../../types/admin';
-import type { QrScanValidationResult, TableFormInput } from '../../services/tablesService';
-import type { DbServiceResult } from '../../services/supabaseErrors';
+import {
+  BIND_RPC_ERROR_MESSAGES,
+  buildBindRequestFingerprint,
+  generateBindIdempotencyKey,
+} from '../../services/tablesService';
+import type { SaveTableResult, TableFormInput } from '../../services/tablesService';
 import type { DbSyncStatus } from './MenuTab';
 
 interface TablesTabProps {
   state: AppState;
+  restaurantId?: string | null;
   dbSyncStatus?: DbSyncStatus;
   dbError?: string | null;
-  isAtomicBindAvailable?: boolean;
+  /** خريطة مؤقتة بالذاكرة لحالات البطاقات المؤكدة من RPC خلال الجلسة الحالية (مثل active) */
+  confirmedCardStatuses?: Record<string, string>;
   onAddTable?: () => void;
-  onValidateQrScan?: (rawQrPayload: string) => Promise<DbServiceResult<QrScanValidationResult>>;
-  onSaveTable?: (input: TableFormInput, editingId?: string) => Promise<boolean>;
+  onSaveTable?: (input: TableFormInput, editingId?: string) => Promise<SaveTableResult>;
   onToggleArchiveTable?: (tableId: string, archived: boolean) => Promise<boolean>;
   onNotifyCustomerLinkUnavailable: (tableNumber: string) => void;
   onOpenOrdersTab?: () => void;
@@ -32,27 +37,17 @@ const STATUS_MAP: Record<TableStatus, [string, string]> = {
   reserved: ['محجوزة', 'text-blue-300 bg-blue-500/15'],
 };
 
-function generateSubmitIdempotencyKey(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `tbl_bind_${crypto.randomUUID()}`;
-  }
-  return `tbl_bind_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-interface VerifiedQrState {
-  cardId: string;
-  serviceCode: 'restaurant';
-  status: string;
+interface ScannedQrState {
   rawPayload: string;
 }
 
 export function TablesTab({
   state,
+  restaurantId = null,
   dbSyncStatus = 'unconfigured',
   dbError = null,
-  isAtomicBindAvailable = false,
+  confirmedCardStatuses = {},
   onAddTable,
-  onValidateQrScan,
   onSaveTable,
   onToggleArchiveTable,
   onNotifyCustomerLinkUnavailable,
@@ -64,24 +59,25 @@ export function TablesTab({
   const [tableName, setTableName] = useState('');
   const [seats, setSeats] = useState(4);
   const [currentLinkedCardId, setCurrentLinkedCardId] = useState<string | null>(null);
-  const [verifiedCard, setVerifiedCard] = useState<VerifiedQrState | null>(null);
-  const [validatingQr, setValidatingQr] = useState(false);
-  const [qrValidationError, setQrValidationError] = useState<string | null>(null);
+  const [scannedQr, setScannedQr] = useState<ScannedQrState | null>(null);
+  const [qrScanError, setQrScanError] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [sortOrder, setSortOrder] = useState(0);
   const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [canSafeRetry, setCanSafeRetry] = useState(false);
 
   const submittingRef = useRef(false);
-  const submitKeyRef = useRef<string>(generateSubmitIdempotencyKey());
+  // الاحتفاظ بمفتاح منع التكرار وبصمة الطلب الأصلي لإعادة المحاولة الآمنة فقط عند تطابق الطلب
+  const pendingBindAttemptRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const resetQrFlow = () => {
-    setVerifiedCard(null);
-    setValidatingQr(false);
-    setQrValidationError(null);
+    setScannedQr(null);
+    setQrScanError(null);
     setScannerOpen(false);
-    submitKeyRef.current = generateSubmitIdempotencyKey();
+    setCanSafeRetry(false);
+    pendingBindAttemptRef.current = null;
   };
 
   const openNewModal = () => {
@@ -121,112 +117,144 @@ export function TablesTab({
     setFormError(null);
   };
 
-  const handleQrScanned = async (parsed: ParsedQrCard) => {
+  const handleQrScanned = (parsed: ParsedQrCard) => {
     setScannerOpen(false);
     setFormError(null);
-    setQrValidationError(null);
-    setVerifiedCard(null);
+    setQrScanError(null);
+    setCanSafeRetry(false);
+
+    if (editingTable?.qrCardId) {
+      setScannedQr(null);
+      setQrScanError(BIND_RPC_ERROR_MESSAGES.restaurant_table_already_has_qr_card);
+      return;
+    }
 
     if (!parsed.ok || !parsed.rawPayload) {
-      setQrValidationError(parsed.error || 'محتوى كود QR غير صالح.');
+      setScannedQr(null);
+      setQrScanError(parsed.error || BIND_RPC_ERROR_MESSAGES.invalid_qr_payload);
       return;
     }
 
-    if (!onValidateQrScan) {
-      setQrValidationError(
-        'خدمة التحقق المركزي من بطاقات QR غير متاحة حاليًا. لا يمكن اعتماد البطاقة دون تحقق الخادم.',
-      );
-      return;
+    // عند مسح بطاقة جديدة تتغير بيانات الطلب فيُصفَّر مفتاح منع التكرار ليُولَّد مفتاح جديد
+    if (pendingBindAttemptRef.current) {
+      pendingBindAttemptRef.current = null;
     }
 
-    setValidatingQr(true);
-    try {
-      const res = await onValidateQrScan(parsed.rawPayload);
-      if (!res.ok || !res.data) {
-        setQrValidationError(
-          res.message || 'تعذر التحقق المركزي من بطاقة QR.',
-        );
-        return;
-      }
+    setScannedQr({ rawPayload: parsed.rawPayload });
+  };
 
-      // فحص إضافي في الواجهة لمنع تكرار ربط نفس البطاقة بطاولتين ضمن المطعم
-      const duplicateTable = state.tables.find(
-        (t) =>
-          t.id !== editingTable?.id &&
-          typeof t.qrCardId === 'string' &&
-          t.qrCardId.trim().toLowerCase() === res.data!.cardId.toLowerCase(),
-      );
-      if (duplicateTable) {
-        setQrValidationError(
-          `هذه البطاقة مرتبطة بالفعل بالطاولة رقم ${duplicateTable.number} ولا يمكن ربطها بطاولتين.`,
-        );
-        return;
-      }
-
-      setVerifiedCard({
-        cardId: res.data.cardId,
-        serviceCode: res.data.serviceCode,
-        status: res.data.status,
-        rawPayload: parsed.rawPayload,
-      });
-      submitKeyRef.current = generateSubmitIdempotencyKey();
-    } finally {
-      setValidatingQr(false);
+  const getOrCreateIdempotencyKey = (fingerprint: string): string => {
+    if (
+      pendingBindAttemptRef.current &&
+      pendingBindAttemptRef.current.fingerprint === fingerprint
+    ) {
+      return pendingBindAttemptRef.current.key;
     }
+    const freshKey = generateBindIdempotencyKey();
+    pendingBindAttemptRef.current = { fingerprint, key: freshKey };
+    return freshKey;
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setFormError(null);
     // منع النقر المزدوج المتزامن قبل إعادة التصيير
-    if (!onSaveTable || saving || validatingQr || submittingRef.current) return;
+    if (!onSaveTable || saving || submittingRef.current) return;
 
-    if (!tableNumber.trim()) {
+    const isExistingTable = Boolean(editingTable);
+    const hasExistingCard = Boolean(editingTable?.qrCardId);
+    const wantsQrBind = !isExistingTable || Boolean(scannedQr);
+
+    if (isExistingTable && hasExistingCard && scannedQr) {
+      setFormError(BIND_RPC_ERROR_MESSAGES.restaurant_table_already_has_qr_card);
+      return;
+    }
+
+    if (!isExistingTable && !tableNumber.trim()) {
       setFormError('يرجى إدخال رقم الطاولة.');
       return;
     }
 
-    const wantsQrBind = !editingTable || Boolean(verifiedCard);
-
-    if (!editingTable && !verifiedCard) {
-      setFormError(
-        'يرجى مسح بطاقة QR بالكاميرا وإتمام التحقق المركزي قبل حفظ الطاولة.',
-      );
+    if (isExistingTable && !wantsQrBind && !tableNumber.trim()) {
+      setFormError('يرجى إدخال رقم الطاولة.');
       return;
     }
 
-    if (wantsQrBind && !isAtomicBindAvailable) {
-      setFormError(
-        'عملية الربط والتفعيل الذرية غير متاحة حاليًا من جهة الخادم. تم إيقاف الحفظ لمنع ربط غير آمن أو تفعيل غير مكتمل للبطاقة.',
-      );
+    if (!isExistingTable && !scannedQr) {
+      setFormError('يرجى مسح بطاقة QR بالكاميرا قبل حفظ الطاولة الجديدة.');
       return;
+    }
+
+    const effectiveNumber = isExistingTable && wantsQrBind ? null : tableNumber.trim();
+    const effectiveName =
+      isExistingTable && wantsQrBind
+        ? editingTable?.name.trim() || null
+        : tableName.trim() || null;
+    const effectiveSeats =
+      isExistingTable && wantsQrBind
+        ? Math.max(1, Number(editingTable?.seats) || 4)
+        : Math.max(1, Number(seats) || 4);
+    const effectiveSortOrder =
+      isExistingTable && wantsQrBind
+        ? Number(editingTable?.sortOrder ?? 0)
+        : Number(sortOrder) || 0;
+    const effectiveIsActive =
+      isExistingTable && wantsQrBind ? Boolean(editingTable?.isActive ?? true) : isActive;
+
+    let idempotencyKey: string | null = null;
+    if (wantsQrBind && scannedQr) {
+      const fingerprint = buildBindRequestFingerprint({
+        restaurantId: restaurantId || '',
+        tableId: editingTable?.id || null,
+        tableNumber: effectiveNumber,
+        tableName: effectiveName,
+        seats: effectiveSeats,
+        sortOrder: effectiveSortOrder,
+        isActive: effectiveIsActive,
+        qrPayload: scannedQr.rawPayload,
+      });
+      idempotencyKey = getOrCreateIdempotencyKey(fingerprint);
     }
 
     submittingRef.current = true;
     setSaving(true);
     try {
-      const ok = await onSaveTable(
+      const res = await onSaveTable(
         {
-          tableNumber: tableNumber.trim(),
-          tableName: tableName.trim() || `طاولة ${tableNumber.trim()}`,
-          seats: Math.max(1, Number(seats) || 4),
-          sortOrder: Number(sortOrder) || 0,
-          isActive,
-          qrPayload: verifiedCard ? verifiedCard.rawPayload : null,
-          validatedCardId: verifiedCard ? verifiedCard.cardId : null,
-          idempotencyKey: wantsQrBind ? submitKeyRef.current : null,
+          tableNumber: effectiveNumber || editingTable?.number || '',
+          tableName: effectiveName || '',
+          seats: effectiveSeats,
+          sortOrder: effectiveSortOrder,
+          isActive: effectiveIsActive,
+          qrPayload: wantsQrBind && scannedQr ? scannedQr.rawPayload : null,
+          idempotencyKey,
         },
         editingTable?.id,
       );
-      if (ok) closeModal();
+
+      if (res.ok) {
+        closeModal();
+        return;
+      }
+
+      if (res.errorCode === 'idempotency_key_reused_with_different_request') {
+        pendingBindAttemptRef.current = null;
+        setCanSafeRetry(false);
+      } else {
+        setCanSafeRetry(Boolean(wantsQrBind && res.isAmbiguousNetworkError));
+      }
+
+      setFormError(res.message || 'تعذر إتمام العملية. لم يتم حفظ التغييرات.');
     } finally {
       submittingRef.current = false;
       setSaving(false);
     }
   };
 
+  const isEditingExistingUnlinked = Boolean(editingTable && !currentLinkedCardId);
+  const isBindingToExistingTable = Boolean(isEditingExistingUnlinked && scannedQr);
   const inputClass =
-    'w-full bg-charcoal border border-gold/30 focus:border-gold rounded-xl px-3 py-2 text-xs text-white outline-none';
+    'w-full bg-charcoal border border-gold/30 focus:border-gold rounded-xl px-3 py-2 text-xs text-white outline-none disabled:opacity-60 disabled:cursor-not-allowed';
 
   return (
     <div className="space-y-4">
@@ -237,20 +265,13 @@ export function TablesTab({
         </div>
       )}
 
-      {!isAtomicBindAvailable && onSaveTable && (
-        <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-[11px] text-amber-200">
-          <i className="fa-solid fa-shield-halved ml-1.5" />
-          عملية الربط والتفعيل الذرية للبطاقات غير متاحة حاليًا من جهة الخادم؛ يمكنك التحقق من البطاقات وتعديل بيانات الطاولات الحالية فقط دون تنفيذ ربط غير آمن.
-        </div>
-      )}
-
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-bold text-gold-light">
             إدارة الطاولات وربط كروت QR ({state.tables.length})
           </h3>
           <p className="text-[11px] text-neutral-400">
-            يتم التعرف على معرّف البطاقة عبر مسح الكاميرا والتحقق المركزي من الخادم فقط، مع منع الربط المكرر أو التفعيل غير الذري.
+            تُربط وتُفعّل بطاقات QR عبر مسح الكاميرا ودالة الخادم الذرية الواحدة مع منع التكرار وتحديث الحالة من قاعدة البيانات.
           </p>
         </div>
         <button
@@ -278,6 +299,9 @@ export function TablesTab({
               : 0;
             const archivedCount = state.closedInvoices.filter((c) => c.tableId === t.id).length;
             const isArchived = Boolean(t.archivedAt);
+            const confirmedStatus = t.qrCardId
+              ? confirmedCardStatuses[t.qrCardId.toLowerCase()]
+              : undefined;
 
             return (
               <div
@@ -307,11 +331,18 @@ export function TablesTab({
                         {t.qrCardId || 'غير مربوط'}
                       </strong>
                     </span>
-                    {isArchived && (
-                      <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 shrink-0">
-                        مؤرشفة
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1 shrink-0">
+                      {confirmedStatus === 'active' && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
+                          active
+                        </span>
+                      )}
+                      {isArchived && (
+                        <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300">
+                          مؤرشفة
+                        </span>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -405,9 +436,14 @@ export function TablesTab({
             {formError && (
               <div
                 role="alert"
-                className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/40 text-[11px] text-red-200"
+                className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/40 text-[11px] text-red-200 space-y-1"
               >
-                {formError}
+                <div>{formError}</div>
+                {canSafeRetry && (
+                  <div className="text-[10px] text-amber-200">
+                    تم الاحتفاظ بنفس مفتاح منع التكرار (idempotency_key) — أعد المحاولة بالزر أدناه دون تغيير البيانات.
+                  </div>
+                )}
               </div>
             )}
 
@@ -419,6 +455,7 @@ export function TablesTab({
                 <input
                   type="text"
                   required
+                  disabled={isBindingToExistingTable}
                   value={tableNumber}
                   onChange={(e) => setTableNumber(e.target.value)}
                   className={inputClass}
@@ -429,6 +466,7 @@ export function TablesTab({
                 <input
                   type="number"
                   min={1}
+                  disabled={isBindingToExistingTable}
                   value={seats}
                   onChange={(e) => setSeats(Number(e.target.value))}
                   className={inputClass}
@@ -443,151 +481,152 @@ export function TablesTab({
               <input
                 type="text"
                 placeholder="مثال: طاولة 5 (التراس)"
+                disabled={isBindingToExistingTable}
                 value={tableName}
                 onChange={(e) => setTableName(e.target.value)}
                 className={inputClass}
               />
             </div>
 
-            {/* عرض البطاقة المرتبطة حاليًا (للقراءة فقط — لا فك ارتباط غير مصرح به) */}
-            {editingTable && (
+            {/* عرض البطاقة المرتبطة حاليًا (للقراءة فقط — لا فك ارتباط أو استبدال) */}
+            {editingTable && currentLinkedCardId && (
               <div className="p-3 rounded-2xl bg-charcoal/80 border border-gold/25 space-y-1">
-                <div className="text-[11px] font-bold text-neutral-300">
-                  البطاقة المرتبطة حاليًا (qr_card_id)
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-bold text-neutral-300">
+                    البطاقة المرتبطة حاليًا (qr_card_id)
+                  </div>
+                  {confirmedCardStatuses[currentLinkedCardId.toLowerCase()] === 'active' && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                      active
+                    </span>
+                  )}
                 </div>
                 <div
                   dir="ltr"
                   className="text-[11px] font-mono break-all text-left text-gold-light"
                 >
-                  {currentLinkedCardId || 'غير مربوطة ببطاقة QR'}
+                  {currentLinkedCardId}
                 </div>
-                <p className="text-[10px] text-neutral-400">
-                  تُحفظ بيانات الطاولة دون المساس بالبطاقة المرتبطة. فك الارتباط أو الاستبدال يتطلب مسارًا ذريًا مصرحًا به.
+                <p className="text-[10px] text-amber-200">
+                  هذه الطاولة مرتبطة مسبقًا ببطاقة QR. لا يمكن استبدال البطاقة أو فصلها من هذه الشاشة؛ يُحفظ فقط تعديل بيانات الطاولة.
                 </p>
               </div>
             )}
 
-            {/* مسح والتحقق المركزي من بطاقة QR عبر الكاميرا فقط */}
-            <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-[11px] font-bold text-neutral-300">
-                  {editingTable
-                    ? 'مسح بطاقة بديلة (يتطلب مسارًا ذريًا)'
-                    : 'بطاقة QR المسبق الإصدار *'}
-                </label>
-                <span className="text-[10px] text-gold-light">مسح بالكاميرا فقط</span>
-              </div>
-
-              {validatingQr && (
-                <div className="p-3 rounded-2xl bg-blue-500/10 border border-blue-500/35 text-xs text-blue-200 flex items-center gap-2">
-                  <i className="fa-solid fa-spinner fa-spin" />
-                  <span>جاري التحقق المركزي من البطاقة في قاعدة البيانات...</span>
+            {/* مسح بطاقة QR بالكاميرا (لإضافة طاولة جديدة أو ربط بطاقة بطاولة موجودة فارغة) */}
+            {(!editingTable || isEditingExistingUnlinked) && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-neutral-300">
+                    {editingTable
+                      ? 'ربط بطاقة QR بالطاولة (اختياري)'
+                      : 'بطاقة QR المسبق الإصدار *'}
+                  </label>
+                  <span className="text-[10px] text-gold-light">مسح بالكاميرا فقط</span>
                 </div>
-              )}
 
-              {qrValidationError && !validatingQr && (
-                <div
-                  role="alert"
-                  className="p-3 rounded-2xl bg-red-500/10 border border-red-500/40 text-[11px] text-red-200 space-y-2"
-                >
-                  <div className="flex items-start gap-2">
-                    <i className="fa-solid fa-circle-xmark mt-0.5 shrink-0" />
-                    <span>{qrValidationError}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQrValidationError(null);
-                      setScannerOpen(true);
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-charcoal border border-gold/35 text-gold-light text-[11px] font-bold"
-                  >
-                    <i className="fa-solid fa-camera ml-1" />
-                    إعادة المسح بالكاميرا
-                  </button>
-                </div>
-              )}
-
-              {verifiedCard && !validatingQr ? (
-                <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 space-y-2">
-                  <div className="flex items-center gap-2 text-xs text-emerald-200 font-bold">
-                    <i className="fa-solid fa-circle-check" />
-                    <span>تم التحقق المركزي من البطاقة (لم تُفعّل بعد)</span>
-                  </div>
+                {qrScanError && (
                   <div
-                    dir="ltr"
-                    className="px-2.5 py-1.5 rounded-lg bg-obsidian/80 border border-emerald-500/25 text-[11px] text-gold-light font-mono break-all text-left select-all"
+                    role="alert"
+                    className="p-3 rounded-2xl bg-red-500/10 border border-red-500/40 text-[11px] text-red-200 space-y-2"
                   >
-                    {verifiedCard.cardId}
-                  </div>
-                  <div className="text-[10px] text-neutral-300">
-                    الخدمة: <strong className="text-gold-light">{verifiedCard.serviceCode}</strong> • الحالة الحالية: <strong>{verifiedCard.status}</strong>
-                  </div>
-                  {!isAtomicBindAvailable && (
-                    <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[10px] text-amber-200">
-                      لا يمكن تنفيذ الحفظ النهائي الآن لأن عملية الربط والتفعيل الذرية غير متاحة من الخادم.
+                    <div className="flex items-start gap-2">
+                      <i className="fa-solid fa-circle-xmark mt-0.5 shrink-0" />
+                      <span>{qrScanError}</span>
                     </div>
-                  )}
-                  <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={() => {
-                        setVerifiedCard(null);
-                        setQrValidationError(null);
+                        setQrScanError(null);
                         setScannerOpen(true);
                       }}
-                      className="flex-1 py-1.5 rounded-xl bg-charcoal border border-gold/35 text-gold-light text-[11px] font-bold hover:border-gold"
+                      className="px-3 py-1.5 rounded-xl bg-charcoal border border-gold/35 text-gold-light text-[11px] font-bold"
                     >
                       <i className="fa-solid fa-camera ml-1" />
                       إعادة المسح بالكاميرا
                     </button>
-                    {editingTable && (
+                  </div>
+                )}
+
+                {scannedQr ? (
+                  <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 space-y-2">
+                    <div className="flex items-center gap-2 text-xs text-emerald-200 font-bold">
+                      <i className="fa-solid fa-qrcode" />
+                      <span>تم التقاط بطاقة QR بنجاح</span>
+                    </div>
+                    <div
+                      dir="ltr"
+                      className="px-2.5 py-1.5 rounded-lg bg-obsidian/80 border border-emerald-500/25 text-[11px] text-gold-light font-mono break-all text-left select-all"
+                    >
+                      {scannedQr.rawPayload}
+                    </div>
+                    <p className="text-[10px] text-neutral-300">
+                      {isBindingToExistingTable
+                        ? 'عند الحفظ سيتم التحقق والربط وتفعيل البطاقة (active) دون تعديل رقم الطاولة أو اسمها أو إعداداتها.'
+                        : 'عند الحفظ سيتم التحقق وإنشاء الطاولة وربط البطاقة وتفعيلها (active) عبر معاملة خادم ذرية واحدة.'}
+                    </p>
+                    <div className="flex gap-2">
                       <button
                         type="button"
-                        onClick={() => setVerifiedCard(null)}
-                        className="px-3 py-1.5 rounded-xl bg-charcoal border border-neutral-500/40 text-neutral-300 text-[11px] font-bold"
+                        disabled={saving}
+                        onClick={() => {
+                          resetQrFlow();
+                          setFormError(null);
+                          setScannerOpen(true);
+                        }}
+                        className="flex-1 py-1.5 rounded-xl bg-charcoal border border-gold/35 text-gold-light text-[11px] font-bold hover:border-gold disabled:opacity-50"
                       >
-                        تجاهل المسح
+                        <i className="fa-solid fa-camera ml-1" />
+                        إعادة المسح بالكاميرا
                       </button>
-                    )}
+                      {editingTable && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => {
+                            resetQrFlow();
+                            setFormError(null);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-charcoal border border-neutral-500/40 text-neutral-300 text-[11px] font-bold disabled:opacity-50"
+                        >
+                          إلغاء المسح
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ) : (
-                !scannerOpen &&
-                !validatingQr &&
-                !qrValidationError && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFormError(null);
-                      setQrValidationError(null);
-                      setScannerOpen(true);
-                    }}
-                    className="w-full py-3 rounded-2xl bg-gold/15 border border-dashed border-gold/50 text-gold-light text-xs font-bold hover:bg-gold/25 transition-colors flex items-center justify-center gap-2"
-                  >
-                    <i className="fa-solid fa-qrcode text-base" />
-                    <span>مسح بطاقة QR بالكاميرا</span>
-                  </button>
-                )
-              )}
+                ) : (
+                  !scannerOpen &&
+                  !qrScanError && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormError(null);
+                        setQrScanError(null);
+                        setScannerOpen(true);
+                      }}
+                      className="w-full py-3 rounded-2xl bg-gold/15 border border-dashed border-gold/50 text-gold-light text-xs font-bold hover:bg-gold/25 transition-colors flex items-center justify-center gap-2"
+                    >
+                      <i className="fa-solid fa-qrcode text-base" />
+                      <span>مسح بطاقة QR بالكاميرا</span>
+                    </button>
+                  )
+                )}
 
-              {scannerOpen && (
-                <QrCameraScanner
-                  onScan={(parsed) => void handleQrScanned(parsed)}
-                  onCancel={() => setScannerOpen(false)}
-                />
-              )}
-
-              <p className="text-[10px] text-neutral-400">
-                لا يُمرَّر الرمز الخام إلى حقل UUID أبدًا؛ يُستخرج المعرّف الحقيقي فقط من نتيجة التحقق المركزي، ويُفعّل كـ active مع تسجيل activated_at داخل معاملة خادم ذرية واحدة.
-              </p>
-            </div>
+                {scannerOpen && (
+                  <QrCameraScanner
+                    onScan={handleQrScanned}
+                    onCancel={() => setScannerOpen(false)}
+                  />
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3 items-center">
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-neutral-300">الترتيب</label>
                 <input
                   type="number"
+                  disabled={isBindingToExistingTable}
                   value={sortOrder}
                   onChange={(e) => setSortOrder(Number(e.target.value))}
                   className={inputClass}
@@ -596,6 +635,7 @@ export function TablesTab({
               <label className="flex items-center gap-2 text-xs text-neutral-200 mt-4">
                 <input
                   type="checkbox"
+                  disabled={isBindingToExistingTable}
                   checked={isActive}
                   onChange={(e) => setIsActive(e.target.checked)}
                   className="accent-amber-400"
@@ -607,23 +647,22 @@ export function TablesTab({
             <div className="flex gap-2 pt-2">
               <button
                 type="submit"
-                disabled={
-                  saving ||
-                  validatingQr ||
-                  ((!editingTable || Boolean(verifiedCard)) && !isAtomicBindAvailable)
-                }
+                disabled={saving}
                 className="flex-1 py-2 rounded-xl bg-gold text-obsidian text-xs font-bold disabled:opacity-50"
               >
                 {saving
                   ? 'جاري التنفيذ...'
-                  : editingTable && !verifiedCard
-                    ? 'حفظ تعديل البيانات'
-                    : 'ربط وتفعيل الطاولة'}
+                  : canSafeRetry
+                    ? 'إعادة المحاولة (نفس الطلب)'
+                    : editingTable && !scannedQr
+                      ? 'حفظ تعديل البيانات'
+                      : 'ربط وتفعيل الطاولة'}
               </button>
               <button
                 type="button"
+                disabled={saving}
                 onClick={closeModal}
-                className="px-4 py-2 rounded-xl bg-charcoal border border-gold/30 text-neutral-300 text-xs font-bold"
+                className="px-4 py-2 rounded-xl bg-charcoal border border-gold/30 text-neutral-300 text-xs font-bold disabled:opacity-50"
               >
                 إلغاء
               </button>

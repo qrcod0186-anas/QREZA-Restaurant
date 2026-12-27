@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { SplashScreen } from './components/SplashScreen';
 import { Toast } from './components/Toast';
 import { AccountStatusApproved } from './components/auth/AccountStatusApproved';
 import { AccountStatusPending } from './components/auth/AccountStatusPending';
@@ -43,14 +45,12 @@ import {
 } from './services/modifierService';
 import type { ModifierGroupFormInput } from './services/modifierService';
 import {
-  ATOMIC_BIND_ACTIVATE_RPC_NAME,
   bindAndActivateRestaurantTableCard,
   fetchRestaurantTables,
   setTableArchivedState,
   updateRestaurantTable,
-  validateRestaurantTableQrScan,
 } from './services/tablesService';
-import type { TableFormInput } from './services/tablesService';
+import type { SaveTableResult, TableFormInput } from './services/tablesService';
 import { createDefaultState } from './constants/adminData';
 import type {
   AdminTabKey,
@@ -68,6 +68,10 @@ import {
   getActiveInvoices,
   getUnprocessedBatches,
 } from './utils/invoiceEngine';
+import {
+  APP_LOGO_URL,
+  runSplashSessionBootstrap,
+} from './utils/sessionBootstrap';
 
 interface TabConfig {
   key: AdminTabKey;
@@ -107,10 +111,18 @@ export default function App() {
   const [currentAdminTab, setCurrentAdminTab] = useState<AdminTabKey>('summary');
   const [authView, setAuthView] = useState<AuthView>('login');
   const [activeAccount, setActiveAccount] = useState<RestaurantAccountSummary | null>(null);
+  const [splashVisible, setSplashVisible] = useState<boolean>(true);
+  const [splashExtended, setSplashExtended] = useState<boolean>(false);
+  const [splashError, setSplashError] = useState<{
+    code: 'OFFLINE' | 'TIMEOUT' | 'NETWORK_ERROR' | 'AUTH_CHECK_FAILED';
+    reason: string;
+  } | null>(null);
+  const [bootstrapAttempt, setBootstrapAttempt] = useState<number>(0);
   const [dbSyncStatus, setDbSyncStatus] = useState<DbSyncStatus>(
     isSupabaseConfigured ? 'idle' : 'unconfigured',
   );
   const [dbError, setDbError] = useState<string | null>(null);
+  const [confirmedCardStatuses, setConfirmedCardStatuses] = useState<Record<string, string>>({});
   const [toast, setToast] = useState<ToastState>({
     visible: false,
     message: '',
@@ -143,26 +155,70 @@ export default function App() {
     };
   }, []);
 
-  // استعادة جلسة Supabase Auth الحقيقية إن كانت متغيرات البيئة مضبوطة
+  // شاشة البداية (Splash): 3 ثوانٍ كحد أدنى، مرتبطة بفحص الجلسة، مع حد أقصى للمهلة واكتشاف انقطاع الشبكة
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
     let cancelled = false;
+    const controller = new AbortController();
+
+    setSplashVisible(true);
+    setSplashExtended(false);
+    setSplashError(null);
 
     (async () => {
-      const res = await authService.getCurrentAccount();
+      const outcome = await runSplashSessionBootstrap({
+        isConfigured: isSupabaseConfigured,
+        getCurrentAccount: () => authService.getCurrentAccount(),
+        canAccessDashboard: (account) => authService.canAccessDashboard(account),
+        onMinDurationElapsed: () => {
+          if (!cancelled) {
+            setSplashExtended(true);
+          }
+        },
+        signal: controller.signal,
+      });
+
       if (cancelled) return;
-      if (res.ok && res.data) {
-        setActiveAccount(res.data);
-        setAuthView(authService.canAccessDashboard(res.data) ? 'dashboard' : 'status');
-      } else if (res.errorCode === 'RESTAURANT_PROFILE_MISSING') {
-        setAuthView('complete_profile');
+
+      if (outcome.status === 'authenticated_approved') {
+        setActiveAccount(outcome.account);
+        setAuthView('dashboard');
+        setSplashVisible(false);
+        return;
       }
+
+      if (outcome.status === 'authenticated_status') {
+        setActiveAccount(outcome.account);
+        setAuthView('status');
+        setSplashVisible(false);
+        return;
+      }
+
+      if (outcome.status === 'profile_missing') {
+        setActiveAccount(null);
+        setAuthView('complete_profile');
+        setSplashVisible(false);
+        return;
+      }
+
+      if (outcome.status === 'unauthenticated') {
+        setActiveAccount(null);
+        setAuthView('login');
+        setSplashVisible(false);
+        return;
+      }
+
+      // في حال انقطاع الشبكة أو انتهاء المهلة أو خطأ فحص الجلسة ننهي حالة التحميل ونعرض السبب بوضوح
+      setSplashError({
+        code: outcome.errorCode,
+        reason: outcome.reason,
+      });
     })();
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, []);
+  }, [bootstrapAttempt]);
 
   const isDbConnected = Boolean(
     isSupabaseConfigured &&
@@ -178,6 +234,7 @@ export default function App() {
     stateRef.current = empty;
     setAppState(empty);
     setDbError(null);
+    setConfirmedCardStatuses({});
     setDbSyncStatus(isSupabaseConfigured ? 'idle' : 'unconfigured');
   }, []);
 
@@ -758,29 +815,22 @@ export default function App() {
     );
   }, [showToast]);
 
-  const handleValidateTableQrScan = useCallback(
-    async (rawQrPayload: string) => {
+  const handleSaveTable = useCallback(
+    async (input: TableFormInput, editingId?: string): Promise<SaveTableResult> => {
       if (!isDbConnected || !activeAccount?.id) {
         return {
           ok: false,
-          errorCode: 'AUTH_REQUIRED',
-          message: 'يتطلب التحقق من بطاقة QR تسجيل الدخول بحساب مطعم معتمد.',
+          errorCode: 'authentication_required',
+          message: 'يجب تسجيل الدخول بحساب مطعم معتمد لإتمام العملية.',
         };
       }
-      return validateRestaurantTableQrScan(rawQrPayload);
-    },
-    [activeAccount?.id, isDbConnected],
-  );
 
-  const handleSaveTable = useCallback(
-    async (input: TableFormInput, editingId?: string): Promise<boolean> => {
-      if (!isDbConnected || !activeAccount?.id) return false;
       const existing = editingId
         ? stateRef.current.tables.find((t) => t.id === editingId)
         : undefined;
 
       // تعديل البيانات الوصفية فقط لطاولة قائمة (دون المساس بـ qr_card_id)
-      if (editingId && !input.validatedCardId && !input.qrPayload) {
+      if (editingId && !input.qrPayload) {
         const res = await updateRestaurantTable(
           activeAccount.id,
           editingId,
@@ -794,8 +844,9 @@ export default function App() {
           existing?.status || 'available',
         );
         if (!res.ok || !res.data) {
-          showToast(res.message || 'تعذر تحديث بيانات الطاولة', 'fa-triangle-exclamation');
-          return false;
+          const msg = res.message || 'تعذر تحديث بيانات الطاولة';
+          showToast(msg, 'fa-triangle-exclamation');
+          return { ok: false, errorCode: res.errorCode, message: msg };
         }
         const saved = res.data;
         setAppState((prev) => {
@@ -807,55 +858,69 @@ export default function App() {
           return next;
         });
         showToast('تم تحديث بيانات الطاولة دون تغيير بطاقة QR');
-        return true;
+        return { ok: true };
       }
 
-      // إضافة طاولة جديدة أو تغيير بطاقة QR: مسار التحقق + الربط والتفعيل الذري فقط
-      if (!input.validatedCardId || !input.qrPayload || !input.idempotencyKey) {
-        showToast(
-          'يجب مسح بطاقة QR وإتمام التحقق المركزي قبل حفظ الربط.',
-          'fa-triangle-exclamation',
-        );
-        return false;
+      // إضافة طاولة جديدة أو ربط بطاقة QR بطاولة موجودة غير مربوطة عبر RPC الذرية فقط
+      if (!input.qrPayload || !input.idempotencyKey) {
+        const msg = 'يجب مسح بطاقة QR بالكاميرا وتجهيز مفتاح منع التكرار قبل الحفظ.';
+        showToast(msg, 'fa-triangle-exclamation');
+        return { ok: false, errorCode: 'invalid_qr_payload', message: msg };
       }
 
       const bindRes = await bindAndActivateRestaurantTableCard(activeAccount.id, {
         editingTableId: editingId || null,
-        tableNumber: input.tableNumber,
-        tableName: input.tableName,
-        seats: input.seats,
-        sortOrder: input.sortOrder,
-        isActive: input.isActive,
+        tableNumber: editingId ? null : input.tableNumber,
+        tableName: editingId ? existing?.name ?? null : input.tableName || null,
+        seats: editingId ? existing?.seats ?? input.seats : input.seats,
+        sortOrder: editingId ? existing?.sortOrder ?? 0 : input.sortOrder,
+        isActive: editingId ? existing?.isActive ?? true : input.isActive,
         qrPayload: input.qrPayload,
-        validatedCardId: input.validatedCardId,
         idempotencyKey: input.idempotencyKey,
         existingTables: stateRef.current.tables,
       });
 
-      if (!bindRes.ok || !bindRes.data) {
-        showToast(
+      if (!bindRes.ok || !bindRes.data || bindRes.data.success !== true) {
+        const msg =
           bindRes.message ||
-            'عملية الربط والتفعيل الذرية غير متاحة أو فشلت — لم يتم اعتبار الحفظ ناجحًا.',
-          'fa-triangle-exclamation',
-        );
-        return false;
+          'فشلت عملية الربط والتفعيل الذرية — لم يتم اعتبار الحفظ ناجحًا.';
+        showToast(msg, 'fa-triangle-exclamation');
+        return {
+          ok: false,
+          errorCode: bindRes.errorCode,
+          message: msg,
+          isAmbiguousNetworkError: bindRes.isAmbiguousNetworkError,
+        };
       }
 
-      const saved = bindRes.data.table;
-      setAppState((prev) => {
-        const tables = editingId
-          ? prev.tables.map((t) => (t.id === editingId ? saved : t))
-          : [...prev.tables, saved];
-        const next = { ...prev, tables };
-        stateRef.current = next;
-        return next;
-      });
+      // تحديث بيانات الطاولات من قاعدة البيانات مباشرة كمصدر الحقيقة الوحيد
+      const confirmedCardId = bindRes.data.qrCardId.toLowerCase();
+      setConfirmedCardStatuses((prev) => ({
+        ...prev,
+        [confirmedCardId]: bindRes.data!.cardStatus,
+      }));
+
+      const refreshRes = await fetchRestaurantTables(activeAccount.id, true);
+      if (refreshRes.ok && refreshRes.data) {
+        setAppState((prev) => {
+          const next = { ...prev, tables: refreshRes.data! };
+          stateRef.current = next;
+          return next;
+        });
+      } else {
+        setDbSyncStatus('error');
+        setDbError(
+          refreshRes.message ||
+            'نجح الربط وتفعيل البطاقة (active) لكن تعذر تحديث قائمة الطاولات من قاعدة البيانات.',
+        );
+      }
+
       showToast(
         editingId
-          ? 'تم استبدال البطاقة وتفعيلها بنجاح'
-          : 'تم ربط الطاولة وتفعيل بطاقة QR بنجاح',
+          ? 'تم ربط بطاقة QR بالطاولة وتفعيلها (active) بنجاح'
+          : 'تم إنشاء الطاولة وربط بطاقة QR وتفعيلها (active) بنجاح',
       );
-      return true;
+      return { ok: true };
     },
     [activeAccount?.id, isDbConnected, showToast],
   );
@@ -989,6 +1054,29 @@ export default function App() {
     setAuthView('login');
     showToast('تم تسجيل الخروج والعودة إلى شاشة الدخول', 'fa-right-from-bracket');
   }, [resetAppData, showToast]);
+
+  if (splashVisible) {
+    return (
+      <>
+        <SplashScreen
+          isExtendedWait={splashExtended}
+          errorReason={splashError?.reason ?? null}
+          errorCode={splashError?.code ?? null}
+          onRetry={() => {
+            setSplashError(null);
+            setSplashExtended(false);
+            setBootstrapAttempt((prev) => prev + 1);
+          }}
+          onContinueToLogin={() => {
+            setSplashError(null);
+            setSplashVisible(false);
+            setAuthView('login');
+          }}
+        />
+        <Toast visible={toast.visible} message={toast.message} icon={toast.icon} />
+      </>
+    );
+  }
 
   const canEnterDashboard =
     authView === 'dashboard' && authService.canAccessDashboard(activeAccount);
@@ -1144,8 +1232,12 @@ export default function App() {
           {/* رأس لوحة المطعم */}
           <div className="bg-obsidian/90 border-b border-gold/25 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-xl font-bold text-gold-gradient flex items-center gap-2">
-                <i className="fa-solid fa-store text-gold" />
+              <h2 className="text-xl font-bold text-gold-gradient flex items-center gap-2.5">
+                <img
+                  src={APP_LOGO_URL}
+                  alt="QREZA Restaurant"
+                  className="w-10 h-10 rounded-xl object-cover border border-gold/40 shrink-0 shadow"
+                />
                 <span>
                   لوحة إدارة المطعم —{' '}
                   {activeAccount?.restaurantName ||
@@ -1158,6 +1250,7 @@ export default function App() {
               </p>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
+              <PWAInstallButton />
               <span
                 id="adminAlertBadge"
                 className={`${
@@ -1258,11 +1351,11 @@ export default function App() {
             {currentAdminTab === 'tables' && (
               <TablesTab
                 state={appState}
+                restaurantId={activeAccount?.id ?? null}
                 dbSyncStatus={dbSyncStatus}
                 dbError={dbError}
-                isAtomicBindAvailable={Boolean(ATOMIC_BIND_ACTIVATE_RPC_NAME)}
+                confirmedCardStatuses={confirmedCardStatuses}
                 onAddTable={handleAddTable}
-                onValidateQrScan={isDbConnected ? handleValidateTableQrScan : undefined}
                 onSaveTable={isDbConnected ? handleSaveTable : undefined}
                 onToggleArchiveTable={isDbConnected ? handleToggleArchiveTable : undefined}
                 onNotifyCustomerLinkUnavailable={handleNotifyCustomerLinkUnavailable}
