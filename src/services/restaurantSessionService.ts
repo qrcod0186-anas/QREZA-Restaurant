@@ -135,13 +135,28 @@ export interface LiveWaiterCall {
   resolvedAt: string | null;
 }
 
+export interface SharedInvoiceItem {
+  id: string;
+  name: string;
+  size: string | null;
+  modifiers: ModifierSnapshotItem[];
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  note: string | null;
+  createdAt: string | null;
+}
+
 export interface SharedInvoiceTotals {
+  invoiceId: string | null;
   approvedTotal: number;
   pendingTotal: number;
-  /** الإجمالي الشامل = المعتمد + المعلق */
+  /** الإجمالي الشامل كما يعيده الخادم (totals.all) دون إعادة جمع البنود */
   grandTotal: number;
   unavailableTotal: number;
   currency: string;
+  approvedItems: SharedInvoiceItem[];
+  pendingItems: SharedInvoiceItem[];
 }
 
 export interface LiveTableSession {
@@ -158,7 +173,10 @@ export interface LiveTableSession {
   batches: LiveOrderBatch[];
   billRequests: LiveBillRequest[];
   waiterCalls: LiveWaiterCall[];
-  sharedInvoice: SharedInvoiceTotals;
+  /** بيانات الفاتورة المشتركة من get_shared_invoice_v1 (null عند فشل التحميل لجلسة مفتوحة) */
+  sharedInvoice: SharedInvoiceTotals | null;
+  /** رسالة خطأ صريحة عند فشل تحميل الفاتورة المشتركة (لا يتم عرض صفر مضلل) */
+  sharedInvoiceError: string | null;
   pendingItemsCount: number;
   acceptedItemsCount: number;
   unavailableItemsCount: number;
@@ -203,12 +221,14 @@ export interface SessionActionResult<T = void> extends DbServiceResult<T> {
 const inFlightBatchReviews = new Set<string>();
 const inFlightManualItemKeys = new Set<string>();
 const inFlightCloseSessions = new Set<string>();
+const inFlightResolveWaiterCalls = new Set<string>();
 
 /** للاستخدام في الاختبارات فقط */
 export function _clearInFlightSessionLocksForTests(): void {
   inFlightBatchReviews.clear();
   inFlightManualItemKeys.clear();
   inFlightCloseSessions.clear();
+  inFlightResolveWaiterCalls.clear();
 }
 
 export function generateSessionIdempotencyKey(): string {
@@ -318,9 +338,56 @@ function parseModifiersSnapshot(raw: unknown): ModifierSnapshotItem[] {
   return list;
 }
 
+const CURRENCY_LABELS_AR: Record<string, string> = {
+  EGP: 'ج.م',
+  SAR: 'ر.س',
+  AED: 'د.إ',
+  KWD: 'د.ك',
+  QAR: 'ر.ق',
+  JOD: 'د.أ',
+  USD: '$',
+  EUR: '€',
+};
+
+function formatCurrencyLabel(code: string | null): string {
+  if (!code) return 'ج.م';
+  const upper = code.trim().toUpperCase();
+  return CURRENCY_LABELS_AR[upper] || upper;
+}
+
+function isStrictNumeric(raw: unknown): boolean {
+  if (typeof raw === 'number') return Number.isFinite(raw);
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    return Number.isFinite(Number(raw));
+  }
+  return false;
+}
+
+function parseSharedInvoiceItem(raw: unknown): SharedInvoiceItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const qty = Math.max(1, Math.floor(toFiniteNumber(rec.quantity, 1)));
+  const unitPrice = roundMoney(toFiniteNumber(rec.unit_price, 0));
+  const lineTotal = isStrictNumeric(rec.line_total)
+    ? roundMoney(toFiniteNumber(rec.line_total, qty * unitPrice))
+    : roundMoney(qty * unitPrice);
+
+  return {
+    id: String(rec.id || ''),
+    name: readStr(rec, ['name']) || 'صنف',
+    size: parseSizeSnapshot(rec.size),
+    modifiers: parseModifiersSnapshot(rec.modifiers),
+    quantity: qty,
+    unitPrice,
+    lineTotal,
+    note: readStr(rec, ['note']),
+    createdAt: readStr(rec, ['created_at']),
+  };
+}
+
 /**
- * يحسب إجماليات الفاتورة المشتركة من بنود قاعدة البيانات مع الالتزام الصارم بقاعدة:
- * الإجمالي الشامل = المعتمد + المعلق (ولا تُعتبر الأصناف المعلقة مستحقة قبل اعتمادها).
+ * يحسب إجماليات الفاتورة للجلسات المغلقة فقط عند عدم استدعاء get_shared_invoice_v1.
+ * لا يُستخدم كبديل صامت عند فشل RPC في الجلسات المفتوحة.
  */
 export function computeInvoiceTotalsFromItems(
   items: LiveSessionItem[],
@@ -329,13 +396,28 @@ export function computeInvoiceTotalsFromItems(
   let approvedTotal = 0;
   let pendingTotal = 0;
   let unavailableTotal = 0;
+  const approvedItems: SharedInvoiceItem[] = [];
+  const pendingItems: SharedInvoiceItem[] = [];
 
   for (const item of items) {
-    const line = roundMoney(item.unitPrice * item.quantity);
+    const line = roundMoney(item.lineTotal);
+    const snapshot: SharedInvoiceItem = {
+      id: item.id,
+      name: item.itemName,
+      size: item.sizeSnapshot,
+      modifiers: item.modifiersSnapshot,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+      lineTotal: line,
+      note: item.customerNote || null,
+      createdAt: item.createdAt || null,
+    };
     if (item.status === 'accepted') {
       approvedTotal += line;
+      approvedItems.push(snapshot);
     } else if (item.status === 'pending') {
       pendingTotal += line;
+      pendingItems.push(snapshot);
     } else if (item.status === 'unavailable') {
       unavailableTotal += line;
     }
@@ -345,63 +427,73 @@ export function computeInvoiceTotalsFromItems(
   const pending = roundMoney(pendingTotal);
   const unavailable = roundMoney(unavailableTotal);
   return {
+    invoiceId: null,
     approvedTotal: approved,
     pendingTotal: pending,
     grandTotal: roundMoney(approved + pending),
     unavailableTotal: unavailable,
     currency,
+    approvedItems,
+    pendingItems,
   };
 }
 
+/**
+ * يحلّل استجابة get_shared_invoice_v1 الفعلية:
+ * {
+ *   invoice_id, session_id, status, currency_code,
+ *   totals: { approved, pending, all },
+ *   approved_items: [...],
+ *   pending_items: [...]
+ * }
+ * يعيد null عند عدم مطابقة البنية الفعلية بدل التراجع الصامت إلى صفر.
+ */
 export function parseSharedInvoiceResponse(
   rawData: unknown,
-  fallbackItems: LiveSessionItem[] = [],
-): SharedInvoiceTotals {
+): SharedInvoiceTotals | null {
   const row = unwrapRpcObject(rawData);
-  const fallback = computeInvoiceTotalsFromItems(fallbackItems);
-  if (!row) return fallback;
+  if (!row) return null;
 
-  const totalsObj =
-    row.totals && typeof row.totals === 'object'
-      ? (row.totals as Record<string, unknown>)
-      : row;
+  const totalsRaw = row.totals;
+  if (!totalsRaw || typeof totalsRaw !== 'object' || Array.isArray(totalsRaw)) {
+    return null;
+  }
+  const totalsObj = totalsRaw as Record<string, unknown>;
 
-  const hasApproved =
-    totalsObj.approved_total !== undefined ||
-    totalsObj.accepted_total !== undefined ||
-    totalsObj.approvedTotal !== undefined;
-  const hasPending =
-    totalsObj.pending_total !== undefined ||
-    totalsObj.pendingTotal !== undefined;
-
-  if (!hasApproved && !hasPending) {
-    return fallback;
+  if (
+    !isStrictNumeric(totalsObj.approved) ||
+    !isStrictNumeric(totalsObj.pending) ||
+    !isStrictNumeric(totalsObj.all)
+  ) {
+    return null;
   }
 
-  const approved = roundMoney(
-    toFiniteNumber(
-      totalsObj.approved_total ?? totalsObj.accepted_total ?? totalsObj.approvedTotal,
-      fallback.approvedTotal,
-    ),
-  );
-  const pending = roundMoney(
-    toFiniteNumber(totalsObj.pending_total ?? totalsObj.pendingTotal, fallback.pendingTotal),
-  );
-  const unavailable = roundMoney(
-    toFiniteNumber(
-      totalsObj.unavailable_total ?? totalsObj.unavailableTotal,
-      fallback.unavailableTotal,
-    ),
-  );
-  const currency = readStr(totalsObj, ['currency']) || fallback.currency;
+  const approved = roundMoney(toFiniteNumber(totalsObj.approved, 0));
+  const pending = roundMoney(toFiniteNumber(totalsObj.pending, 0));
+  const grandTotal = roundMoney(toFiniteNumber(totalsObj.all, 0));
+  const unavailable = isStrictNumeric(totalsObj.unavailable)
+    ? roundMoney(toFiniteNumber(totalsObj.unavailable, 0))
+    : 0;
+
+  const approvedItemsRaw = Array.isArray(row.approved_items) ? row.approved_items : [];
+  const pendingItemsRaw = Array.isArray(row.pending_items) ? row.pending_items : [];
+
+  const approvedItems = approvedItemsRaw
+    .map(parseSharedInvoiceItem)
+    .filter((it): it is SharedInvoiceItem => it !== null);
+  const pendingItems = pendingItemsRaw
+    .map(parseSharedInvoiceItem)
+    .filter((it): it is SharedInvoiceItem => it !== null);
 
   return {
+    invoiceId: readStr(row, ['invoice_id']),
     approvedTotal: approved,
     pendingTotal: pending,
-    // نُثبّت القاعدة: الإجمالي الشامل = المعتمد + المعلق
-    grandTotal: roundMoney(approved + pending),
+    grandTotal,
     unavailableTotal: unavailable,
-    currency,
+    currency: formatCurrencyLabel(readStr(row, ['currency_code'])),
+    approvedItems,
+    pendingItems,
   };
 }
 
@@ -453,14 +545,14 @@ export function translateSessionRpcError(
 }
 
 /**
- * يستدعي get_shared_invoice_v1 لتحميل إجماليات الفاتورة المشتركة من الخادم.
+ * يستدعي get_shared_invoice_v1 لتحميل بنود وإجماليات الفاتورة المشتركة من الخادم.
+ * لا يُخفي الخطأ ولا يعود بصمت إلى إجمالي صفر.
  */
 export async function getSharedInvoice(
   sessionId: string,
   options?: {
     adapter?: SessionRpcAdapter;
     skipConfigCheck?: boolean;
-    fallbackItems?: LiveSessionItem[];
   },
 ): Promise<DbServiceResult<SharedInvoiceTotals>> {
   if (!isValidUuid(sessionId)) {
@@ -488,10 +580,15 @@ export async function getSharedInvoice(
       const t = translateSessionRpcError(error, 'تعذر تحميل الفاتورة المشتركة للجلسة.');
       return { ok: false, errorCode: t.code, message: t.message };
     }
-    return {
-      ok: true,
-      data: parseSharedInvoiceResponse(data, options?.fallbackItems || []),
-    };
+    const parsed = parseSharedInvoiceResponse(data);
+    if (!parsed) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INVOICE_RESPONSE',
+        message: 'تعذر قراءة بيانات الفاتورة المشتركة من الخادم (تنسيق الاستجابة غير مطابق).',
+      };
+    }
+    return { ok: true, data: parsed };
   } catch (err) {
     const t = translateSessionRpcError(err, 'تعذر تحميل الفاتورة المشتركة.');
     return { ok: false, errorCode: t.code, message: t.message };
@@ -857,12 +954,14 @@ export async function handleBillRequest(
 }
 
 /**
- * يحل استدعاء الويتر عبر resolve_waiter_call_v1 (متاح للويتر والكاشير والمالك).
+ * يحل استدعاء الويتر عبر resolve_waiter_call_v1(p_waiter_call_id uuid).
+ * التوقيع الفعلي المنشور في Supabase DEV لا يستقبل p_resolution_note،
+ * ولا يقبل إلا الاستدعاءات في حالة pending فقط (يرفض acknowledged).
  */
 export async function resolveWaiterCall(
   waiterCallId: string,
-  resolutionNote?: string | null,
   options?: {
+    currentStatus?: WaiterCallStatus;
     adapter?: SessionRpcAdapter;
     skipConfigCheck?: boolean;
   },
@@ -871,19 +970,41 @@ export async function resolveWaiterCall(
   if (!isValidUuid(cleanId)) {
     return { ok: false, errorCode: 'INVALID_UUID', message: 'معرّف استدعاء الويتر غير صالح.' };
   }
+  if (options?.currentStatus && options.currentStatus !== 'pending') {
+    return {
+      ok: false,
+      errorCode: 'WAITER_CALL_STATUS_UNSUPPORTED',
+      message:
+        options.currentStatus === 'acknowledged'
+          ? 'لا يمكن إنهاء استدعاء بحالة جارٍ المتابعة (acknowledged) لأن الدالة الحالية تدعم إنهاء حالة الانتظار (pending) فقط.'
+          : 'هذا الاستدعاء مُغلق أو مُعالج بالفعل.',
+    };
+  }
+  if (inFlightResolveWaiterCalls.has(cleanId)) {
+    return {
+      ok: false,
+      errorCode: 'DUPLICATE_IN_FLIGHT',
+      message: 'جارٍ إنهاء هذا الاستدعاء حاليًا. يرجى الانتظار وعدم تكرار الضغط.',
+    };
+  }
   if (!options?.skipConfigCheck && !isSupabaseConfigured) {
     return { ok: false, errorCode: 'AUTH_NOT_CONFIGURED', message: 'Supabase غير مهيأ.' };
   }
 
+  inFlightResolveWaiterCalls.add(cleanId);
   try {
     const adapter = options?.adapter || defaultRpcAdapter;
     const { data, error } = await adapter.callRpc(RPC_RESOLVE_WAITER_CALL, {
       p_waiter_call_id: cleanId,
-      p_resolution_note: resolutionNote?.trim() || null,
     });
     if (error) {
       const t = translateSessionRpcError(error, 'تعذر إنهاء استدعاء الويتر.');
-      return { ok: false, errorCode: t.code, message: t.message };
+      return {
+        ok: false,
+        errorCode: t.code,
+        message: t.message,
+        isAmbiguousNetworkError: t.isAmbiguousNetworkError,
+      };
     }
     const row = unwrapRpcObject(data);
     if (row && row.success === false) {
@@ -894,7 +1015,14 @@ export async function resolveWaiterCall(
     return { ok: true, data };
   } catch (err) {
     const t = translateSessionRpcError(err, 'تعذر حل استدعاء الويتر.');
-    return { ok: false, errorCode: t.code, message: t.message };
+    return {
+      ok: false,
+      errorCode: t.code,
+      message: t.message,
+      isAmbiguousNetworkError: t.isAmbiguousNetworkError,
+    };
+  } finally {
+    inFlightResolveWaiterCalls.delete(cleanId);
   }
 }
 
@@ -1345,16 +1473,21 @@ export async function loadOpenRestaurantSessions(
         b.items.some((i) => i.status === 'pending'),
       ).length;
 
-      let sharedInvoice = computeInvoiceTotalsFromItems(sessionItems);
+      let sharedInvoice: SharedInvoiceTotals | null = null;
+      let sharedInvoiceError: string | null = null;
       if (status === 'open') {
         const invRes = await getSharedInvoice(sid, {
           adapter: rpcAdapter,
           skipConfigCheck: options?.skipConfigCheck,
-          fallbackItems: sessionItems,
         });
         if (invRes.ok && invRes.data) {
           sharedInvoice = invRes.data;
+        } else {
+          sharedInvoiceError =
+            invRes.message || 'تعذر تحميل الفاتورة المشتركة لهذه الجلسة.';
         }
+      } else {
+        sharedInvoice = computeInvoiceTotalsFromItems(sessionItems);
       }
 
       const sessionObj: LiveTableSession = {
@@ -1372,6 +1505,7 @@ export async function loadOpenRestaurantSessions(
         billRequests: billsBySession.get(sid) || [],
         waiterCalls: callsBySession.get(sid) || [],
         sharedInvoice,
+        sharedInvoiceError,
         pendingItemsCount,
         acceptedItemsCount,
         unavailableItemsCount,

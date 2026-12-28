@@ -13,6 +13,7 @@ import type {
   LiveTableSession,
   LiveWaiterCall,
   SessionActionResult,
+  WaiterCallStatus,
 } from '../../services/restaurantSessionService';
 import type { RolePermissions } from '../../utils/rbac';
 
@@ -43,6 +44,7 @@ interface OrdersTabProps {
   ) => Promise<SessionActionResult<unknown>>;
   onResolveWaiterCall: (
     waiterCallId: string,
+    currentStatus?: WaiterCallStatus,
   ) => Promise<SessionActionResult<unknown>>;
 }
 
@@ -344,13 +346,19 @@ export function OrdersTab({
     }
   };
 
-  const handleResolveCall = async (callId: string) => {
-    if (!permissions.canResolveWaiterCalls || resolvingCallIds[callId]) return;
-    setResolvingCallIds((prev) => ({ ...prev, [callId]: true }));
+  const handleResolveCall = async (call: LiveWaiterCall) => {
+    if (
+      !permissions.canResolveWaiterCalls ||
+      call.status !== 'pending' ||
+      resolvingCallIds[call.id]
+    ) {
+      return;
+    }
+    setResolvingCallIds((prev) => ({ ...prev, [call.id]: true }));
     try {
-      await onResolveWaiterCall(callId);
+      await onResolveWaiterCall(call.id, call.status);
     } finally {
-      setResolvingCallIds((prev) => ({ ...prev, [callId]: false }));
+      setResolvingCallIds((prev) => ({ ...prev, [call.id]: false }));
     }
   };
 
@@ -409,17 +417,22 @@ export function OrdersTab({
                       {c.createdAtDisplay || 'الآن'}
                     </div>
                   </div>
-                  {permissions.canResolveWaiterCalls && (
+                  {permissions.canResolveWaiterCalls && c.status === 'pending' && (
                     <button
                       type="button"
                       disabled={Boolean(resolvingCallIds[c.id])}
-                      onClick={() => void handleResolveCall(c.id)}
+                      onClick={() => void handleResolveCall(c)}
                       className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] shrink-0 disabled:opacity-50"
                     >
                       {resolvingCallIds[c.id] ? 'جارٍ الحل...' : 'تم الحل'}
                     </button>
                   )}
                 </div>
+                {c.status === 'acknowledged' && (
+                  <div className="text-[10px] text-amber-200/90 border-t border-amber-500/20 pt-1.5">
+                    الدالة المنشورة حاليًا تدعم إنهاء الاستدعاء في حالة الانتظار (pending) فقط ولا تدعم إنهاء حالة جارٍ المتابعة (acknowledged).
+                  </div>
+                )}
               </div>
             );
           })}
@@ -524,8 +537,14 @@ export function OrdersTab({
               const draft = manualDrafts[session.id] || EMPTY_MANUAL_DRAFT;
               const manualOpen = Boolean(manualOpenIds[session.id]);
               const canClose = session.pendingItemsCount === 0;
-              const { approvedTotal, pendingTotal, grandTotal, currency } =
-                session.sharedInvoice;
+              const invoice = session.sharedInvoice;
+              const invoiceError = session.sharedInvoiceError;
+              const pendingBatches = session.batches.filter((b) =>
+                b.items.some((i) => i.status === 'pending'),
+              );
+              const unavailableItems = session.batches.flatMap((b) =>
+                b.items.filter((i) => i.status === 'unavailable'),
+              );
 
               return (
                 <div
@@ -624,31 +643,142 @@ export function OrdersTab({
                     </div>
                   )}
 
-                  {/* ملخص الفاتورة المشتركة: المعتمد / المعلق / الإجمالي الشامل = المعتمد + المعلق */}
-                  <div className="p-3 rounded-xl bg-charcoal/80 border border-gold/25 grid sm:grid-cols-3 gap-3 text-xs">
-                    <div>
-                      <div className="text-[10px] text-neutral-400">إجمالي الأصناف المعتمدة</div>
-                      <div className="text-sm font-extrabold text-emerald-300 mt-0.5">
-                        {approvedTotal} {currency}
+                  {/* الفاتورة المشتركة: المصدر المعتمد لبنود الفاتورة والإجماليات من get_shared_invoice_v1 */}
+                  {invoiceError || !invoice ? (
+                    <div
+                      role="alert"
+                      className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-red-200"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-bold">
+                          <i className="fa-solid fa-triangle-exclamation ml-1.5" />
+                          تعذر تحميل الفاتورة المشتركة لهذه الجلسة
+                        </div>
+                        <div className="text-[11px] text-red-200/90">
+                          {invoiceError || 'لم تصل بيانات الفاتورة من الخادم. لا يُعرض إجمالي صفر لتجنب التضليل.'}
+                        </div>
                       </div>
+                      {onRefresh && (
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={onRefresh}
+                          className="px-3 py-1.5 rounded-xl bg-red-500/20 border border-red-400/50 text-red-100 text-[11px] font-bold hover:bg-red-500/30 disabled:opacity-50"
+                        >
+                          <i className={`fa-solid fa-rotate-right ml-1 ${loading ? 'fa-spin' : ''}`} />
+                          إعادة المحاولة
+                        </button>
+                      )}
                     </div>
-                    <div>
-                      <div className="text-[10px] text-neutral-400">
-                        إجمالي الأصناف المعلقة (غير مستحق قبل الاعتماد)
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-charcoal/85 border border-gold/25 space-y-3 text-xs">
+                      <div className="grid sm:grid-cols-3 gap-3 pb-3 border-b border-gold/15">
+                        <div>
+                          <div className="text-[10px] text-neutral-400">المعتمد</div>
+                          <div className="text-sm font-extrabold text-emerald-300 mt-0.5">
+                            {invoice.approvedTotal} {invoice.currency}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-neutral-400">
+                            المعلق (غير مستحق قبل الاعتماد)
+                          </div>
+                          <div className="text-sm font-extrabold text-blue-300 mt-0.5">
+                            {invoice.pendingTotal} {invoice.currency}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-neutral-400">الإجمالي الشامل</div>
+                          <div className="text-base font-extrabold text-gold-light mt-0.5">
+                            {invoice.grandTotal} {invoice.currency}
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-sm font-extrabold text-blue-300 mt-0.5">
-                        {pendingTotal} {currency}
+
+                      {/* بنود الفاتورة المعتمدة (تشمل طلبات العملاء المقبولة + أصناف الكاشير) */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-bold text-emerald-300">
+                          بنود الفاتورة المعتمدة ({invoice.approvedItems.length})
+                        </div>
+                        {invoice.approvedItems.length === 0 ? (
+                          <div className="text-[11px] text-neutral-400">
+                            لا توجد أصناف معتمدة في الفاتورة حتى الآن.
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {invoice.approvedItems.map((it, idx) => (
+                              <div
+                                key={it.id || `approved-${session.id}-${idx}`}
+                                className="p-2 rounded-lg bg-obsidian/70 border border-emerald-500/20 flex flex-wrap items-start justify-between gap-2"
+                              >
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="font-bold text-white">
+                                    {it.name}
+                                    {it.size ? ` (${it.size})` : ''} × {it.quantity}
+                                  </div>
+                                  {it.modifiers.length > 0 && (
+                                    <div className="text-[10px] text-neutral-400">
+                                      الإضافات:{' '}
+                                      {it.modifiers
+                                        .map((m) =>
+                                          m.price && m.price > 0
+                                            ? `${m.name} (+${m.price})`
+                                            : m.name,
+                                        )
+                                        .join('، ')}
+                                    </div>
+                                  )}
+                                  {it.note && (
+                                    <div className="text-[10px] text-amber-300">
+                                      ملاحظة: {it.note}
+                                    </div>
+                                  )}
+                                  <div className="text-[10px] text-neutral-400">
+                                    سعر الوحدة: {it.unitPrice} {invoice.currency}
+                                  </div>
+                                </div>
+                                <div className="font-extrabold text-emerald-300 text-[11px] shrink-0">
+                                  {it.lineTotal} {invoice.currency}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
+
+                      {/* بنود معلقة من الفاتورة المشتركة (غير مستحقة قبل اعتماد الكاشير) */}
+                      {invoice.pendingItems.length > 0 && (
+                        <div className="space-y-1.5 pt-2 border-t border-white/10">
+                          <div className="text-[11px] font-bold text-blue-300">
+                            أصناف معلقة في انتظار الموافقة ({invoice.pendingItems.length}) — غير مستحقة قبل الاعتماد
+                          </div>
+                          <div className="space-y-1">
+                            {invoice.pendingItems.map((it, idx) => (
+                              <div
+                                key={it.id || `pending-${session.id}-${idx}`}
+                                className="p-2 rounded-lg bg-blue-500/10 border border-blue-500/25 flex flex-wrap items-start justify-between gap-2"
+                              >
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="font-bold text-blue-100">
+                                    {it.name}
+                                    {it.size ? ` (${it.size})` : ''} × {it.quantity}
+                                  </div>
+                                  {it.note && (
+                                    <div className="text-[10px] text-amber-200">
+                                      ملاحظة: {it.note}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="font-bold text-blue-200 text-[11px] shrink-0">
+                                  {it.lineTotal} {invoice.currency}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div>
-                      <div className="text-[10px] text-neutral-400">
-                        الإجمالي الشامل (المعتمد + المعلق)
-                      </div>
-                      <div className="text-base font-extrabold text-gold-light mt-0.5">
-                        {grandTotal} {currency}
-                      </div>
-                    </div>
-                  </div>
+                  )}
 
                   {!isCollapsed && (
                     <div className="space-y-4">
@@ -806,18 +936,23 @@ export function OrdersTab({
                         </form>
                       )}
 
-                      {/* الدفعات وبنودها */}
+                      {/* قسم مراجعة الدفعات المعلقة فقط — لمنع تكرار الأصناف المعتمدة المعروضة في الفاتورة المشتركة أعلاه */}
                       <div className="space-y-2.5">
-                        <h4 className="text-xs font-bold text-gold-light">
-                          <i className="fa-solid fa-layer-group ml-1.5" />
-                          دفعات الطلبات ({session.batches.length})
-                        </h4>
-                        {session.batches.length === 0 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-xs font-bold text-gold-light">
+                            <i className="fa-solid fa-layer-group ml-1.5" />
+                            دفعات الطلبات بانتظار المراجعة ({pendingBatches.length})
+                          </h4>
+                          <span className="text-[10px] text-neutral-400">
+                            الأصناف المعتمدة معروضة في الفاتورة المشتركة أعلاه لمنع التكرار
+                          </span>
+                        </div>
+                        {pendingBatches.length === 0 ? (
                           <div className="p-3 rounded-xl bg-charcoal/50 border border-white/10 text-[11px] text-neutral-400">
-                            لا توجد دفعات طلبات في هذه الجلسة بعد.
+                            لا توجد دفعات طلبات بانتظار المراجعة حاليًا.
                           </div>
                         ) : (
-                          session.batches.map((batch) => {
+                          pendingBatches.map((batch) => {
                             const hasPending = batch.items.some((i) => i.status === 'pending');
                             const decisionsForBatch = itemDecisions[batch.id] || {};
                             return (
@@ -924,7 +1059,7 @@ export function OrdersTab({
                                                   : 'text-gold-light'
                                               }`}
                                             >
-                                              {item.lineTotal} {currency}
+                                              {item.lineTotal} {invoice?.currency || 'ج.م'}
                                             </span>
                                           </div>
                                         </div>
@@ -1006,6 +1141,24 @@ export function OrdersTab({
                             );
                           })
                         )}
+                        {unavailableItems.length > 0 && (
+                          <details className="p-2.5 rounded-xl bg-red-500/5 border border-red-500/25 text-[11px]">
+                            <summary className="cursor-pointer font-bold text-red-300">
+                              أصناف تم تحديدها كغير متوفرة ({unavailableItems.length})
+                            </summary>
+                            <div className="mt-2 space-y-1">
+                              {unavailableItems.map((it) => (
+                                <div key={it.id} className="flex justify-between gap-2 text-red-200/90">
+                                  <span className="line-through">
+                                    {it.itemName} × {it.quantity}
+                                    {it.unavailableReason ? ` — ${it.unavailableReason}` : ''}
+                                  </span>
+                                  <span>{it.lineTotal} {invoice?.currency || 'ج.م'}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </details>
+                        )}
                       </div>
                     </div>
                   )}
@@ -1057,7 +1210,7 @@ export function OrdersTab({
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="font-extrabold text-gold-light bg-gold/10 px-2.5 py-1 rounded-lg">
-                        {session.sharedInvoice.approvedTotal} {session.sharedInvoice.currency}
+                        {session.sharedInvoice?.approvedTotal ?? 0} {session.sharedInvoice?.currency || 'ج.م'}
                       </span>
                       <button
                         type="button"
@@ -1099,7 +1252,7 @@ export function OrdersTab({
                                 {it.itemName} × {it.quantity} {getItemBadge(it.status)}
                               </span>
                               <span className="text-gold-light">
-                                {it.lineTotal} {session.sharedInvoice.currency}
+                                {it.lineTotal} {session.sharedInvoice?.currency || 'ج.م'}
                               </span>
                             </div>
                           ))}

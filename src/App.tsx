@@ -67,6 +67,7 @@ import type {
   LiveTableSession,
   LiveWaiterCall,
   SessionActionResult,
+  WaiterCallStatus,
 } from './services/restaurantSessionService';
 import { useRestaurantRealtime } from './hooks/useRestaurantRealtime';
 import { createDefaultState } from './constants/adminData';
@@ -463,13 +464,16 @@ export default function App() {
 
   // إجراءات الجلسات والطلبات والفواتير الحقيقية عبر RPC
   const handleResolveWaiterCall = useCallback(
-    async (waiterCallId: string): Promise<SessionActionResult<unknown>> => {
+    async (
+      waiterCallId: string,
+      currentStatus?: WaiterCallStatus,
+    ): Promise<SessionActionResult<unknown>> => {
       if (!isDbConnected || !activeAccount?.id || !permissions.canResolveWaiterCalls) {
         const msg = 'ليس لديك صلاحية لحل استدعاءات الويتر.';
         showToast(msg, 'fa-triangle-exclamation');
         return { ok: false, errorCode: 'PERMISSION_DENIED', message: msg };
       }
-      const res = await resolveWaiterCall(waiterCallId);
+      const res = await resolveWaiterCall(waiterCallId, { currentStatus });
       if (!res.ok) {
         showToast(res.message || 'تعذر حل استدعاء الويتر.', 'fa-triangle-exclamation');
         return res;

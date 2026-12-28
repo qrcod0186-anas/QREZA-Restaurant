@@ -435,28 +435,137 @@ async function runRestaurantSessionTests(): Promise<void> {
   assert.equal(localTotals.grandTotal, 250);
   assert.equal(localTotals.unavailableTotal, 40);
 
-  const serverTotals = parseSharedInvoiceResponse(
-    { approved_total: 320, pending_total: 80, unavailable_total: 40, grand_total: 9999, currency: 'ج.م' },
-    sampleItems,
+  const serverInvoice = parseSharedInvoiceResponse({
+    invoice_id: 'inv-1',
+    session_id: sessionId,
+    status: 'open',
+    currency_code: 'EGP',
+    totals: { approved: 10, pending: 0, all: 10 },
+    approved_items: [
+      {
+        id: 'water-1',
+        name: 'مياه',
+        size: {},
+        modifiers: [],
+        quantity: 1,
+        unit_price: 10,
+        line_total: 10,
+        note: null,
+        created_at: '2026-12-28T05:00:00Z',
+      },
+    ],
+    pending_items: [],
+  });
+  assert.ok(serverInvoice);
+  assert.equal(serverInvoice.approvedTotal, 10);
+  assert.equal(serverInvoice.pendingTotal, 0);
+  assert.equal(serverInvoice.grandTotal, 10, 'must use DB totals.all without double counting');
+  assert.equal(serverInvoice.currency, 'ج.م');
+  assert.equal(serverInvoice.approvedItems.length, 1);
+  assert.equal(serverInvoice.approvedItems[0].name, 'مياه');
+  assert.equal(serverInvoice.approvedItems[0].size, null, 'empty object size must map to null');
+  assert.equal(serverInvoice.approvedItems[0].unitPrice, 10);
+  assert.equal(serverInvoice.approvedItems[0].lineTotal, 10);
+  assert.equal(serverInvoice.pendingItems.length, 0);
+
+  // إضافة طلب عميل معلق: يبقى في pending ولا ينضم إلى المستحق المعتمد
+  const mixedInvoice = parseSharedInvoiceResponse({
+    invoice_id: 'inv-1',
+    session_id: sessionId,
+    status: 'open',
+    currency_code: 'EGP',
+    totals: { approved: 10, pending: 50, all: 60 },
+    approved_items: [
+      {
+        id: 'water-1',
+        name: 'مياه',
+        size: {},
+        modifiers: [],
+        quantity: 1,
+        unit_price: 10,
+        line_total: 10,
+        note: null,
+        created_at: '2026-12-28T05:00:00Z',
+      },
+    ],
+    pending_items: [
+      {
+        id: 'juice-1',
+        name: 'عصير',
+        size: { name: 'كبير' },
+        modifiers: [{ name: 'ثلج', price: 0 }],
+        quantity: 1,
+        unit_price: 50,
+        line_total: 50,
+        note: 'سكر خفيف',
+        created_at: '2026-12-28T05:02:00Z',
+      },
+    ],
+  });
+  assert.ok(mixedInvoice);
+  assert.equal(mixedInvoice.approvedTotal, 10, 'pending item must NOT enter approvedTotal');
+  assert.equal(mixedInvoice.pendingTotal, 50);
+  assert.equal(mixedInvoice.grandTotal, 60);
+  assert.equal(mixedInvoice.approvedItems.length, 1);
+  assert.equal(mixedInvoice.pendingItems.length, 1);
+  assert.equal(mixedInvoice.pendingItems[0].size, 'كبير');
+
+  // رفض البنية القديمة غير المطابقة بدل التراجع الصامت لصفر
+  assert.equal(
+    parseSharedInvoiceResponse({ approved_total: 320, pending_total: 80 }),
+    null,
+    'must reject non-matching legacy shape instead of defaulting to 0',
   );
-  assert.equal(serverTotals.approvedTotal, 320);
-  assert.equal(serverTotals.pendingTotal, 80);
-  assert.equal(serverTotals.grandTotal, 400, 'grandTotal must strictly equal approvedTotal + pendingTotal');
 
   const invRes = await getSharedInvoice(sessionId, {
     skipConfigCheck: true,
-    fallbackItems: sampleItems,
     adapter: {
       async callRpc(fn, args) {
         assert.equal(fn, 'get_shared_invoice_v1');
         assert.deepEqual(args, { p_session_id: sessionId });
-        return { data: { approved_total: 200, pending_total: 50, unavailable_total: 40 }, error: null };
+        return {
+          data: {
+            invoice_id: 'inv-1',
+            session_id: sessionId,
+            status: 'open',
+            currency_code: 'EGP',
+            totals: { approved: 10, pending: 50, all: 60 },
+            approved_items: [
+              {
+                id: 'water-1',
+                name: 'مياه',
+                size: {},
+                modifiers: [],
+                quantity: 1,
+                unit_price: 10,
+                line_total: 10,
+                note: null,
+                created_at: '2026-12-28T05:00:00Z',
+              },
+            ],
+            pending_items: [],
+          },
+          error: null,
+        };
       },
     },
   });
   assert.equal(invRes.ok, true);
-  assert.equal(invRes.data?.grandTotal, 250);
-  results.push('PASS #5: حساب الفاتورة المشتركة (المعتمد + المعلق = الإجمالي الشامل واستبعاد غير المتوفر)');
+  assert.equal(invRes.data?.approvedTotal, 10);
+  assert.equal(invRes.data?.pendingTotal, 50);
+  assert.equal(invRes.data?.grandTotal, 60);
+
+  const invFailRes = await getSharedInvoice(sessionId, {
+    skipConfigCheck: true,
+    adapter: {
+      async callRpc() {
+        return { data: null, error: { code: '42501', message: 'permission denied' } };
+      },
+    },
+  });
+  assert.equal(invFailRes.ok, false, 'RPC failure must never be hidden as zero');
+  assert.equal(invFailRes.data, undefined);
+  results.push('PASS #5: الفاتورة المشتركة بالبنية الفعلية (مياه 10 + فصل المعلق + رفض التراجع الصامت لصفر)');
 
   // 6. معالجة طلبات الفاتورة (acknowledged / fulfilled / cancelled)
   const billStatuses: Array<'acknowledged' | 'fulfilled' | 'cancelled'> = [
@@ -486,10 +595,11 @@ async function runRestaurantSessionTests(): Promise<void> {
   assert.equal(badBillStatus.ok, false);
   results.push('PASS #6: استقبال ومعالجة طلبات الفاتورة بالحالات acknowledged وfulfilled وcancelled');
 
-  // 7. حل استدعاءات الويتر
+  // 7. حل استدعاءات الويتر عبر resolve_waiter_call_v1(p_waiter_call_id) فقط ورفض acknowledged ومنع التكرار
   let wcFn = '';
   let wcArgs: Record<string, unknown> = {};
-  const wcRes = await resolveWaiterCall(waiterCallId, 'تمت خدمة الطاولة', {
+  const wcRes = await resolveWaiterCall(waiterCallId, {
+    currentStatus: 'pending',
     skipConfigCheck: true,
     adapter: {
       async callRpc(fn, args) {
@@ -501,11 +611,61 @@ async function runRestaurantSessionTests(): Promise<void> {
   });
   assert.equal(wcRes.ok, true);
   assert.equal(wcFn, 'resolve_waiter_call_v1');
-  assert.deepEqual(wcArgs, {
-    p_waiter_call_id: waiterCallId,
-    p_resolution_note: 'تمت خدمة الطاولة',
+  assert.deepEqual(wcArgs, { p_waiter_call_id: waiterCallId });
+  assert.equal('p_resolution_note' in wcArgs, false, 'must NOT send unsupported p_resolution_note');
+
+  let ackCalled = false;
+  const ackRes = await resolveWaiterCall(waiterCallId, {
+    currentStatus: 'acknowledged',
+    skipConfigCheck: true,
+    adapter: {
+      async callRpc() {
+        ackCalled = true;
+        return { data: { success: true }, error: null };
+      },
+    },
   });
-  results.push('PASS #7: إنهاء استدعاءات الويتر عبر resolve_waiter_call_v1');
+  assert.equal(ackRes.ok, false, 'must NOT pretend acknowledged resolution is supported');
+  assert.equal(ackRes.errorCode, 'WAITER_CALL_STATUS_UNSUPPORTED');
+  assert.equal(ackCalled, false);
+
+  _clearInFlightSessionLocksForTests();
+  let releaseWc!: () => void;
+  const slowWcAdapter: SessionRpcAdapter = {
+    callRpc() {
+      return new Promise((resolve) => {
+        releaseWc = () => resolve({ data: { success: true }, error: null });
+      });
+    },
+  };
+  const wcFirst = resolveWaiterCall(waiterCallId, {
+    currentStatus: 'pending',
+    skipConfigCheck: true,
+    adapter: slowWcAdapter,
+  });
+  const wcSecond = await resolveWaiterCall(waiterCallId, {
+    currentStatus: 'pending',
+    skipConfigCheck: true,
+    adapter: slowWcAdapter,
+  });
+  assert.equal(wcSecond.ok, false);
+  assert.equal(wcSecond.errorCode, 'DUPLICATE_IN_FLIGHT');
+  releaseWc();
+  assert.equal((await wcFirst).ok, true);
+
+  const svcCodeForWc = fs.readFileSync(path.resolve('src/services/restaurantSessionService.ts'), 'utf8');
+  const ordersCodeForWc = fs.readFileSync(path.resolve('src/components/tabs/OrdersTab.tsx'), 'utf8');
+  assert.equal(
+    svcCodeForWc.includes('p_resolution_note:'),
+    false,
+    'must not pass p_resolution_note in RPC payload',
+  );
+  assert.equal(
+    ordersCodeForWc.includes("permissions.canResolveWaiterCalls && c.status === 'pending'"),
+    true,
+    'OrdersTab must show resolve button only for pending waiter calls',
+  );
+  results.push('PASS #7: إنهاء استدعاءات الويتر بـ p_waiter_call_id فقط + رفض acknowledged + منع النقر المزدوج');
 
   // 8. إغلاق الجلسة: منع الإغلاق عند بقاء أصناف معلقة + نجاحه عند الصفر + منع الإغلاق المتزامن
   let closeCalled = false;
@@ -899,9 +1059,66 @@ async function runRestaurantSessionTests(): Promise<void> {
         assert.equal(fn, 'get_shared_invoice_v1');
         rpcInvoicesRequested.push(String(args.p_session_id));
         if (args.p_session_id === sessionId) {
-          return { data: { approved_total: 240, pending_total: 45, unavailable_total: 0 }, error: null };
+          return {
+            data: {
+              invoice_id: invoiceId,
+              session_id: sessionId,
+              status: 'open',
+              currency_code: 'EGP',
+              totals: { approved: 250, pending: 45, all: 295 },
+              approved_items: [
+                {
+                  id: itemA,
+                  name: 'كفتة مشوية',
+                  size: { name: 'كبير' },
+                  modifiers: [{ name: 'طحينة', price: 10 }],
+                  quantity: 2,
+                  unit_price: 120,
+                  line_total: 240,
+                  note: 'بدون بصل',
+                  created_at: '2026-12-27T12:02:00Z',
+                },
+                {
+                  id: 'cashier-water-1',
+                  name: 'مياه',
+                  size: {},
+                  modifiers: [],
+                  quantity: 1,
+                  unit_price: 10,
+                  line_total: 10,
+                  note: null,
+                  created_at: '2026-12-27T12:04:00Z',
+                },
+              ],
+              pending_items: [
+                {
+                  id: itemB,
+                  name: 'ليمون بالنعناع',
+                  size: {},
+                  modifiers: [],
+                  quantity: 1,
+                  unit_price: 45,
+                  line_total: 45,
+                  note: 'سكر خفيف',
+                  created_at: '2026-12-27T12:12:00Z',
+                },
+              ],
+            },
+            error: null,
+          };
         }
-        return { data: { approved_total: 0, pending_total: 0, unavailable_total: 0 }, error: null };
+        return {
+          data: {
+            invoice_id: null,
+            session_id: args.p_session_id,
+            status: 'open',
+            currency_code: 'EGP',
+            totals: { approved: 0, pending: 0, all: 0 },
+            approved_items: [],
+            pending_items: [],
+          },
+          error: null,
+        };
       },
     },
   });
@@ -940,10 +1157,16 @@ async function runRestaurantSessionTests(): Promise<void> {
   assert.equal(mainSession.billRequests[0].id, billReqId);
   assert.equal(mainSession.billRequests[0].tableId, tableId);
   assert.equal(mainSession.billRequests[0].requestedAt, '2026-12-27T12:20:00Z');
-  // الفاتورة المشتركة من RPC دون المساس بالفصل بين المعتمد والمعلق
-  assert.equal(mainSession.sharedInvoice.approvedTotal, 240);
+  // الفاتورة المشتركة تتضمن بند الكاشير (مياه 10 ج.م) وبنود العميل المعتمدة دون تكرار أو جمع مزدوج
+  assert.equal(mainSession.sharedInvoiceError, null);
+  assert.ok(mainSession.sharedInvoice);
+  assert.equal(mainSession.sharedInvoice.approvedTotal, 250);
   assert.equal(mainSession.sharedInvoice.pendingTotal, 45);
-  assert.equal(mainSession.sharedInvoice.grandTotal, 285);
+  assert.equal(mainSession.sharedInvoice.grandTotal, 295);
+  assert.equal(mainSession.sharedInvoice.approvedItems.length, 2);
+  assert.equal(mainSession.sharedInvoice.approvedItems[1].name, 'مياه');
+  assert.equal(mainSession.sharedInvoice.approvedItems[1].lineTotal, 10);
+  assert.equal(mainSession.sharedInvoice.pendingItems.length, 1);
   assert.deepEqual(rpcInvoicesRequested.sort(), [emptyOpenSessionId, sessionId].sort());
 
   // جلسة مفتوحة بلا طلبات
@@ -951,8 +1174,25 @@ async function runRestaurantSessionTests(): Promise<void> {
   assert.ok(emptySession);
   assert.equal(emptySession.batches.length, 0);
   assert.equal(emptySession.billRequests.length, 0);
+  assert.ok(emptySession.sharedInvoice);
   assert.equal(emptySession.sharedInvoice.grandTotal, 0);
-  results.push('PASS #12: تحميل الجلسات الكامل، الترتيب عبر submitted_at/requested_at، أعمدة snapshot، الربط عبر session_id، وعزل المطاعم');
+
+  // عند فشل get_shared_invoice_v1 لجلسة مفتوحة: يظهر خطأ صريح ولا يُعرض صفر مضلل
+  const invErrSnap = await loadOpenRestaurantSessions(restId, testTables, {
+    skipConfigCheck: true,
+    db: fullDbAdapter,
+    rpc: {
+      async callRpc() {
+        return { data: null, error: { code: '50000', message: 'invoice rpc failed' } };
+      },
+    },
+  });
+  assert.equal(invErrSnap.ok, true);
+  const failedSession = invErrSnap.data?.openSessions.find((s) => s.id === sessionId);
+  assert.ok(failedSession);
+  assert.equal(failedSession.sharedInvoice, null, 'must NOT substitute 0 on RPC failure');
+  assert.ok(failedSession.sharedInvoiceError, 'must expose clear invoice error message');
+  results.push('PASS #12: تحميل الجلسات الكامل + ظهور بند الكاشير في الفاتورة + إظهار الخطأ عند فشل get_shared_invoice_v1');
 
   // 13. مطعم بلا جلسات لا ينفذ استعلامات الدفعات/البنود/طلبات الفاتورة
   let unnecessaryCalled = false;
@@ -1004,7 +1244,18 @@ async function runRestaurantSessionTests(): Promise<void> {
       },
       rpc: {
         async callRpc() {
-          return { data: { approved_total: 0, pending_total: 0 }, error: null };
+          return {
+            data: {
+              invoice_id: null,
+              session_id: sessionId,
+              status: 'open',
+              currency_code: 'EGP',
+              totals: { approved: 0, pending: 0, all: 0 },
+              approved_items: [],
+              pending_items: [],
+            },
+            error: null,
+          };
         },
       },
     });
