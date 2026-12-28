@@ -23,6 +23,7 @@ interface OrdersTabProps {
   permissions: RolePermissions;
   loading?: boolean;
   error?: string | null;
+  realtimeNotice?: string | null;
   onRefresh?: () => void;
   onReviewBatch: (
     batchId: string,
@@ -128,6 +129,7 @@ export function OrdersTab({
   permissions,
   loading = false,
   error = null,
+  realtimeNotice = null,
   onRefresh,
   onReviewBatch,
   onAddManualItem,
@@ -392,7 +394,7 @@ export function OrdersTab({
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <strong className="text-white">
-                        طاولة {c.tableNumber} ({c.tableName})
+                        {c.tableId ? `طاولة ${c.tableNumber} (${c.tableName})` : c.tableName}
                       </strong>
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.cls}`}>
                         {meta.label}
@@ -435,7 +437,7 @@ export function OrdersTab({
               >
                 <div className="min-w-0">
                   <div className="text-neutral-200 font-bold truncate">
-                    طاولة {c.tableNumber} — {c.reason}
+                    {c.tableId ? `طاولة ${c.tableNumber} — ${c.reason}` : `${c.tableName} — ${c.reason}`}
                   </div>
                   <div className="text-[10px] text-neutral-400 truncate">
                     {c.createdAtDisplay}
@@ -462,6 +464,12 @@ export function OrdersTab({
             {error}
           </div>
         )}
+        {realtimeNotice && (
+          <div className="p-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200">
+            <i className="fa-solid fa-wifi ml-1.5" />
+            {realtimeNotice}
+          </div>
+        )}
         <div className="p-3 rounded-2xl bg-obsidian/70 border border-gold/25 text-xs text-neutral-300">
           صلاحية الحساب الحالي: <strong className="text-gold-light">ويتر</strong> — يمكنك مشاهدة استدعاءات الويتر وحلّها فقط.
         </div>
@@ -476,6 +484,13 @@ export function OrdersTab({
         <div className="p-3 rounded-2xl bg-red-500/10 border border-red-500/40 text-[11px] text-red-200">
           <i className="fa-solid fa-triangle-exclamation ml-1.5" />
           {error}
+        </div>
+      )}
+
+      {realtimeNotice && (
+        <div className="p-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200">
+          <i className="fa-solid fa-wifi ml-1.5" />
+          {realtimeNotice}
         </div>
       )}
 
@@ -660,7 +675,7 @@ export function OrdersTab({
                                         {meta.label}
                                       </span>
                                       <span className="text-[10px] text-neutral-400">
-                                        {br.createdAtDisplay}
+                                        {br.requestedAtDisplay}
                                       </span>
                                     </div>
                                     {br.note && (
@@ -816,11 +831,14 @@ export function OrdersTab({
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs border-b border-white/10 pb-2">
                                   <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="font-bold text-gold-light">
-                                      الدفعة #{batch.batchNumber}
+                                    <span
+                                      className="font-bold text-gold-light"
+                                      title="ترتيب زمني محلي للعرض حسب وقت الإرسال"
+                                    >
+                                      الدفعة ({batch.displayOrder})
                                     </span>
                                     <span className="text-[11px] text-neutral-400">
-                                      {batch.sourceLabel} • {batch.createdAtDisplay}
+                                      أُرسلت: {batch.submittedAtDisplay || '—'}
                                     </span>
                                   </div>
                                   <span
@@ -872,11 +890,6 @@ export function OrdersTab({
                                                 × {item.quantity}
                                               </span>
                                               {getItemBadge(item.status)}
-                                              {item.isManualItem && (
-                                                <span className="px-1.5 py-0.5 rounded bg-gold/15 text-gold-light text-[10px]">
-                                                  يدوي
-                                                </span>
-                                              )}
                                             </div>
                                             {item.modifiersSnapshot.length > 0 && (
                                               <div className="text-[10px] text-neutral-400">
@@ -1072,7 +1085,7 @@ export function OrdersTab({
                           className="p-2 rounded-xl bg-charcoal/80 border border-white/10 space-y-1"
                         >
                           <div className="font-bold text-neutral-200">
-                            الدفعة #{b.batchNumber} — {b.createdAtDisplay}
+                            الدفعة ({b.displayOrder}) — {b.submittedAtDisplay || '—'}
                           </div>
                           {b.items.map((it) => (
                             <div key={it.id} className="flex justify-between gap-2">

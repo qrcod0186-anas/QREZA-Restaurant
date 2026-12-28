@@ -56,10 +56,34 @@ export interface ModifierSnapshotItem {
   price?: number;
 }
 
+/**
+ * أسماء الجداول الفعلية المنشورة في Supabase DEV
+ */
+export const TABLE_RESTAURANT_SESSIONS = 'restaurant_table_sessions';
+export const TABLE_WAITER_CALLS = 'restaurant_waiter_calls';
+export const TABLE_ORDER_BATCHES = 'restaurant_order_batches';
+export const TABLE_ORDER_ITEMS = 'restaurant_order_items';
+export const TABLE_BILL_REQUESTS = 'restaurant_bill_requests';
+
+/**
+ * قوائم الأعمدة الفعلية المطابقة للمخطط المنشور (دون تمرير معرّفات عملاء/مستخدمين داخلية للواجهة)
+ */
+export const SELECT_SESSION_COLUMNS =
+  'id, restaurant_id, table_id, status, opened_at, closed_at';
+export const SELECT_WAITER_CALL_COLUMNS =
+  'id, session_id, restaurant_id, reason, note, status, created_at, resolved_at';
+export const SELECT_ORDER_BATCH_COLUMNS =
+  'id, session_id, invoice_id, restaurant_id, status, submitted_at, reviewed_at';
+export const SELECT_ORDER_ITEM_COLUMNS =
+  'id, batch_id, session_id, restaurant_id, menu_item_id, item_name_snapshot, size_snapshot, modifiers_snapshot, quantity, unit_price_snapshot, line_total_snapshot, status, unavailable_reason, reviewed_at, created_at, customer_note';
+export const SELECT_BILL_REQUEST_COLUMNS =
+  'id, session_id, restaurant_id, status, requested_at, handled_at, note';
+
 export interface LiveSessionItem {
   id: string;
   batchId: string;
   sessionId: string;
+  menuItemId: string | null;
   itemName: string;
   quantity: number;
   unitPrice: number;
@@ -69,18 +93,19 @@ export interface LiveSessionItem {
   customerNote: string;
   status: SessionItemStatus;
   unavailableReason: string | null;
-  isManualItem: boolean;
   reviewedAt: string | null;
+  createdAt: string;
 }
 
 export interface LiveOrderBatch {
   id: string;
   sessionId: string;
-  batchNumber: number;
+  invoiceId: string | null;
+  /** ترتيب زمني محلي للعرض فقط بناءً على submitted_at (ليس رقمًا محفوظًا في قاعدة البيانات) */
+  displayOrder: number;
   status: string;
-  sourceLabel: string;
-  createdAt: string;
-  createdAtDisplay: string;
+  submittedAt: string;
+  submittedAtDisplay: string;
   reviewedAt: string | null;
   items: LiveSessionItem[];
 }
@@ -88,18 +113,18 @@ export interface LiveOrderBatch {
 export interface LiveBillRequest {
   id: string;
   sessionId: string;
-  tableId: string;
+  tableId: string | null;
   status: BillRequestStatus;
   note: string;
-  createdAt: string;
-  createdAtDisplay: string;
+  requestedAt: string;
+  requestedAtDisplay: string;
   handledAt: string | null;
 }
 
 export interface LiveWaiterCall {
   id: string;
   sessionId: string | null;
-  tableId: string;
+  tableId: string | null;
   tableName: string;
   tableNumber: string;
   reason: string;
@@ -285,7 +310,7 @@ function parseModifiersSnapshot(raw: unknown): ModifierSnapshotItem[] {
       if (name) {
         list.push({
           name,
-          price: toFiniteNumber(rec.price ?? rec.unit_price, 0),
+          price: toFiniteNumber(rec.price ?? rec.unit_price_snapshot, 0),
         });
       }
     }
@@ -951,43 +976,151 @@ export async function callWaiter(
 
 type RawRow = Record<string, unknown>;
 
+export interface SessionDbQueryResult {
+  data: RawRow[] | null;
+  error: unknown;
+}
+
+export interface SessionDbAdapter {
+  selectSessions: (restaurantId: string) => Promise<SessionDbQueryResult>;
+  selectWaiterCalls: (restaurantId: string) => Promise<SessionDbQueryResult>;
+  selectOrderBatches: (
+    restaurantId: string,
+    sessionIds: string[],
+  ) => Promise<SessionDbQueryResult>;
+  selectOrderItems: (
+    restaurantId: string,
+    sessionIds: string[],
+  ) => Promise<SessionDbQueryResult>;
+  selectBillRequests: (
+    restaurantId: string,
+    sessionIds: string[],
+  ) => Promise<SessionDbQueryResult>;
+}
+
+const defaultDbAdapter: SessionDbAdapter = {
+  async selectSessions(restaurantId) {
+    const client = requireSupabase();
+    const res = await client
+      .from(TABLE_RESTAURANT_SESSIONS)
+      .select(SELECT_SESSION_COLUMNS)
+      .eq('restaurant_id', restaurantId)
+      .order('opened_at', { ascending: false })
+      .limit(50);
+    return { data: (res.data as RawRow[] | null) ?? null, error: res.error };
+  },
+  async selectWaiterCalls(restaurantId) {
+    const client = requireSupabase();
+    const res = await client
+      .from(TABLE_WAITER_CALLS)
+      .select(SELECT_WAITER_CALL_COLUMNS)
+      .eq('restaurant_id', restaurantId)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    return { data: (res.data as RawRow[] | null) ?? null, error: res.error };
+  },
+  async selectOrderBatches(restaurantId, sessionIds) {
+    const client = requireSupabase();
+    const res = await client
+      .from(TABLE_ORDER_BATCHES)
+      .select(SELECT_ORDER_BATCH_COLUMNS)
+      .eq('restaurant_id', restaurantId)
+      .in('session_id', sessionIds)
+      .order('submitted_at', { ascending: true });
+    return { data: (res.data as RawRow[] | null) ?? null, error: res.error };
+  },
+  async selectOrderItems(restaurantId, sessionIds) {
+    const client = requireSupabase();
+    const res = await client
+      .from(TABLE_ORDER_ITEMS)
+      .select(SELECT_ORDER_ITEM_COLUMNS)
+      .eq('restaurant_id', restaurantId)
+      .in('session_id', sessionIds)
+      .order('created_at', { ascending: true });
+    return { data: (res.data as RawRow[] | null) ?? null, error: res.error };
+  },
+  async selectBillRequests(restaurantId, sessionIds) {
+    const client = requireSupabase();
+    const res = await client
+      .from(TABLE_BILL_REQUESTS)
+      .select(SELECT_BILL_REQUEST_COLUMNS)
+      .eq('restaurant_id', restaurantId)
+      .in('session_id', sessionIds)
+      .order('requested_at', { ascending: false });
+    return { data: (res.data as RawRow[] | null) ?? null, error: res.error };
+  },
+};
+
 function mapRawItem(row: RawRow): LiveSessionItem {
-  const qty = Math.max(1, Math.floor(toFiniteNumber(row.quantity ?? row.qty, 1)));
-  const unitPrice = roundMoney(toFiniteNumber(row.unit_price ?? row.price, 0));
-  const status = normalizeItemStatus(row.review_status ?? row.status);
+  const qty = Math.max(1, Math.floor(toFiniteNumber(row.quantity, 1)));
+  const unitPrice = roundMoney(toFiniteNumber(row.unit_price_snapshot, 0));
+  const rawLineTotal = row.line_total_snapshot;
+  const lineTotal =
+    rawLineTotal !== null && rawLineTotal !== undefined && rawLineTotal !== ''
+      ? roundMoney(toFiniteNumber(rawLineTotal, qty * unitPrice))
+      : roundMoney(qty * unitPrice);
+
   return {
     id: String(row.id || ''),
     batchId: String(row.batch_id || ''),
     sessionId: String(row.session_id || ''),
-    itemName: readStr(row, ['item_name', 'name']) || 'صنف',
+    menuItemId: readStr(row, ['menu_item_id']),
+    itemName: readStr(row, ['item_name_snapshot']) || 'صنف',
     quantity: qty,
     unitPrice,
-    lineTotal: roundMoney(qty * unitPrice),
+    lineTotal,
     sizeSnapshot: parseSizeSnapshot(row.size_snapshot),
     modifiersSnapshot: parseModifiersSnapshot(row.modifiers_snapshot),
-    customerNote: readStr(row, ['customer_note', 'note', 'notes']) || '',
-    status,
-    unavailableReason: readStr(row, ['unavailable_reason', 'reason']),
-    isManualItem: Boolean(row.is_manual_item ?? row.is_manual ?? false),
+    customerNote: readStr(row, ['customer_note']) || '',
+    status: normalizeItemStatus(row.status),
+    unavailableReason: readStr(row, ['unavailable_reason']),
     reviewedAt: readStr(row, ['reviewed_at']),
+    createdAt: readStr(row, ['created_at']) || '',
   };
+}
+
+function compareByIsoAsc(aIso: string, bIso: string, aId: string, bId: string): number {
+  const ta = Date.parse(aIso);
+  const tb = Date.parse(bIso);
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) {
+    return ta - tb;
+  }
+  if (aIso !== bIso) {
+    return aIso.localeCompare(bIso);
+  }
+  return aId.localeCompare(bId);
 }
 
 /**
  * يحمّل الجلسات المفتوحة والمغلقة للمطعم مع الدفعات والبنود وطلبات الفاتورة
  * واستدعاءات الويتر وإجماليات الفاتورة المشتركة من get_shared_invoice_v1.
- * لا يُرجع أي معرّفات Auth أو بيانات مشاركين داخلية للواجهة.
+ *
+ * قواعد الأمان والاتساق:
+ * - لا يُرجع بيانات عند فشل أي استعلام أساسي (Fail closed).
+ * - يفلتر كل جدول بـ restaurant_id ويتحقق من الانتماء لنفس المطعم والجلسة.
+ * - يستخرج بيانات الطاولة لاستدعاءات الويتر وطلبات الفاتورة من الجلسة عبر session_id فقط.
+ * - لا يقرأ جدول بنود الفواتير مباشرة ولا يُرجع معرّفات عملاء أو مستخدمين داخلية للواجهة.
  */
 export async function loadOpenRestaurantSessions(
   restaurantId: string,
   tables: TableInfo[],
+  options?: {
+    db?: SessionDbAdapter;
+    rpc?: SessionRpcAdapter;
+    skipConfigCheck?: boolean;
+  },
 ): Promise<DbServiceResult<RestaurantSessionsSnapshot>> {
-  if (!isSupabaseConfigured) {
-    return { ok: false, errorCode: 'AUTH_NOT_CONFIGURED', message: 'Supabase غير مهيأ.' };
-  }
-  if (!restaurantId || !restaurantId.trim()) {
+  const cleanRestaurantId = restaurantId?.trim() || '';
+  if (!cleanRestaurantId) {
     return { ok: true, data: { openSessions: [], closedSessions: [], waiterCalls: [] } };
   }
+
+  if (!options?.skipConfigCheck && !isSupabaseConfigured) {
+    return { ok: false, errorCode: 'AUTH_NOT_CONFIGURED', message: 'Supabase غير مهيأ.' };
+  }
+
+  const db = options?.db || defaultDbAdapter;
+  const rpcAdapter = options?.rpc || defaultRpcAdapter;
 
   const tableById = new Map<string, TableInfo>();
   for (const t of tables) {
@@ -995,22 +1128,10 @@ export async function loadOpenRestaurantSessions(
   }
 
   try {
-    const client = requireSupabase();
-
-    // 1. تحميل الجلسات + استدعاءات الويتر بشكل متوازٍ
+    // 1. تحميل الجلسات واستدعاءات الويتر بشكل متوازٍ
     const [sessionsRes, waiterCallsRes] = await Promise.all([
-      client
-        .from('table_sessions')
-        .select('id, restaurant_id, table_id, status, opened_at, closed_at, created_at')
-        .eq('restaurant_id', restaurantId)
-        .order('opened_at', { ascending: false })
-        .limit(50),
-      client
-        .from('waiter_calls')
-        .select('id, session_id, table_id, reason, note, status, created_at, resolved_at')
-        .eq('restaurant_id', restaurantId)
-        .order('created_at', { ascending: false })
-        .limit(100),
+      db.selectSessions(cleanRestaurantId),
+      db.selectWaiterCalls(cleanRestaurantId),
     ]);
 
     if (sessionsRes.error) {
@@ -1021,51 +1142,65 @@ export async function loadOpenRestaurantSessions(
       return { ok: false, errorCode: t.code, message: t.message };
     }
 
-    const sessionRows = (sessionsRes.data || []) as RawRow[];
-    const sessionIds = sessionRows.map((s) => String(s.id)).filter(Boolean);
+    if (waiterCallsRes.error) {
+      const t = translateSupabaseError(
+        waiterCallsRes.error,
+        'تعذر تحميل استدعاءات الويتر من قاعدة البيانات.',
+      );
+      return { ok: false, errorCode: t.code, message: t.message };
+    }
 
-    const waiterCalls: LiveWaiterCall[] = ((waiterCallsRes.data || []) as RawRow[]).map((wc) => {
-      const tid = String(wc.table_id || '');
-      const tbl = tableById.get(tid);
+    // عزل صارم على مستوى المطعم
+    const sessionRows = (sessionsRes.data || []).filter((row) => {
+      const rowRestId = readStr(row, ['restaurant_id']);
+      return !rowRestId || rowRestId === cleanRestaurantId;
+    });
+
+    const sessionById = new Map<string, RawRow>();
+    const sessionIds: string[] = [];
+    for (const row of sessionRows) {
+      const sid = String(row.id || '').trim();
+      if (!sid) continue;
+      sessionById.set(sid, row);
+      sessionIds.push(sid);
+    }
+
+    // 2. ربط استدعاءات الويتر بالطاولة عن طريق session_id فقط (الجدول لا يحتوي table_id)
+    const waiterCalls: LiveWaiterCall[] = [];
+    for (const wc of waiterCallsRes.data || []) {
+      const rowRestId = readStr(wc, ['restaurant_id']);
+      if (rowRestId && rowRestId !== cleanRestaurantId) continue;
+
+      const sessionId = readStr(wc, ['session_id']);
+      const linkedSession = sessionId ? sessionById.get(sessionId) : undefined;
+      const resolvedTableId = linkedSession ? readStr(linkedSession, ['table_id']) : null;
+      const tbl = resolvedTableId ? tableById.get(resolvedTableId) : undefined;
       const createdAt = readStr(wc, ['created_at']) || '';
-      return {
+
+      waiterCalls.push({
         id: String(wc.id || ''),
-        sessionId: wc.session_id ? String(wc.session_id) : null,
-        tableId: tid,
+        sessionId,
+        tableId: resolvedTableId,
         tableNumber: tbl?.number || '—',
-        tableName: tbl?.name || 'طاولة',
+        tableName: tbl?.name || (resolvedTableId ? 'طاولة' : 'غير مرتبطة بجلسة'),
         reason: readStr(wc, ['reason']) || 'استدعاء عام',
         note: readStr(wc, ['note']) || '',
         status: normalizeWaiterCallStatus(wc.status),
         createdAt,
         createdAtDisplay: formatTimeArFromIso(createdAt),
         resolvedAt: readStr(wc, ['resolved_at']),
-      };
-    });
+      });
+    }
 
     if (sessionIds.length === 0) {
       return { ok: true, data: { openSessions: [], closedSessions: [], waiterCalls } };
     }
 
-    // 2. تحميل الدفعات والبنود وطلبات الفاتورة للجلسات
+    // 3. تحميل دفعات الطلبات وبنودها وطلبات الفاتورة
     const [batchesRes, itemsRes, billReqRes] = await Promise.all([
-      client
-        .from('order_batches')
-        .select('id, session_id, batch_number, status, source_label, created_at, reviewed_at')
-        .in('session_id', sessionIds)
-        .order('batch_number', { ascending: true }),
-      client
-        .from('order_batch_items')
-        .select(
-          'id, batch_id, session_id, item_name, quantity, unit_price, size_snapshot, modifiers_snapshot, customer_note, status, unavailable_reason, is_manual_item, reviewed_at',
-        )
-        .in('session_id', sessionIds)
-        .order('created_at', { ascending: true }),
-      client
-        .from('bill_requests')
-        .select('id, session_id, table_id, status, note, created_at, handled_at')
-        .in('session_id', sessionIds)
-        .order('created_at', { ascending: false }),
+      db.selectOrderBatches(cleanRestaurantId, sessionIds),
+      db.selectOrderItems(cleanRestaurantId, sessionIds),
+      db.selectBillRequests(cleanRestaurantId, sessionIds),
     ]);
 
     if (batchesRes.error) {
@@ -1076,11 +1211,40 @@ export async function loadOpenRestaurantSessions(
       const t = translateSupabaseError(itemsRes.error, 'تعذر تحميل بنود دفعات الطلبات.');
       return { ok: false, errorCode: t.code, message: t.message };
     }
+    if (billReqRes.error) {
+      const t = translateSupabaseError(billReqRes.error, 'تعذر تحميل طلبات الفاتورة.');
+      return { ok: false, errorCode: t.code, message: t.message };
+    }
 
+    // 4. فهرسة الدفعات والتحقق من مطابقة المطعم والجلسة
+    const batchSessionById = new Map<string, string>();
+    const rawBatchesBySession = new Map<string, RawRow[]>();
+    for (const rawBatch of batchesRes.data || []) {
+      const rowRestId = readStr(rawBatch, ['restaurant_id']);
+      if (rowRestId && rowRestId !== cleanRestaurantId) continue;
+
+      const bid = String(rawBatch.id || '').trim();
+      const sid = String(rawBatch.session_id || '').trim();
+      if (!bid || !sid || !sessionById.has(sid)) continue;
+
+      batchSessionById.set(bid, sid);
+      const list = rawBatchesBySession.get(sid) || [];
+      list.push(rawBatch);
+      rawBatchesBySession.set(sid, list);
+    }
+
+    // 5. فهرسة البنود والتحقق من مطابقة المطعم والجلسة والدفعة
     const itemsByBatch = new Map<string, LiveSessionItem[]>();
     const itemsBySession = new Map<string, LiveSessionItem[]>();
-    for (const rawItem of (itemsRes.data || []) as RawRow[]) {
+    for (const rawItem of itemsRes.data || []) {
+      const rowRestId = readStr(rawItem, ['restaurant_id']);
+      if (rowRestId && rowRestId !== cleanRestaurantId) continue;
+
       const item = mapRawItem(rawItem);
+      if (!item.id || !item.sessionId || !sessionById.has(item.sessionId)) continue;
+      const expectedSession = batchSessionById.get(item.batchId);
+      if (!expectedSession || expectedSession !== item.sessionId) continue;
+
       const bList = itemsByBatch.get(item.batchId) || [];
       bList.push(item);
       itemsByBatch.set(item.batchId, bList);
@@ -1090,39 +1254,56 @@ export async function loadOpenRestaurantSessions(
       itemsBySession.set(item.sessionId, sList);
     }
 
+    // 6. ترتيب الدفعات زمنيًا عبر submitted_at وإسناد ترتيب محلي للعرض فقط
     const batchesBySession = new Map<string, LiveOrderBatch[]>();
-    for (const rawBatch of (batchesRes.data || []) as RawRow[]) {
-      const bid = String(rawBatch.id || '');
-      const sid = String(rawBatch.session_id || '');
-      const createdAt = readStr(rawBatch, ['created_at']) || '';
-      const batch: LiveOrderBatch = {
-        id: bid,
-        sessionId: sid,
-        batchNumber: toFiniteNumber(rawBatch.batch_number, 1),
-        status: readStr(rawBatch, ['status']) || 'pending',
-        sourceLabel: readStr(rawBatch, ['source_label']) || 'عميل الطاولة',
-        createdAt,
-        createdAtDisplay: formatTimeArFromIso(createdAt),
-        reviewedAt: readStr(rawBatch, ['reviewed_at']),
-        items: itemsByBatch.get(bid) || [],
-      };
-      const list = batchesBySession.get(sid) || [];
-      list.push(batch);
-      batchesBySession.set(sid, list);
+    for (const [sid, list] of rawBatchesBySession.entries()) {
+      const sorted = [...list].sort((a, b) =>
+        compareByIsoAsc(
+          readStr(a, ['submitted_at']) || '',
+          readStr(b, ['submitted_at']) || '',
+          String(a.id || ''),
+          String(b.id || ''),
+        ),
+      );
+      batchesBySession.set(
+        sid,
+        sorted.map((rawBatch, idx) => {
+          const bid = String(rawBatch.id || '');
+          const submittedAt = readStr(rawBatch, ['submitted_at']) || '';
+          return {
+            id: bid,
+            sessionId: sid,
+            invoiceId: readStr(rawBatch, ['invoice_id']),
+            displayOrder: idx + 1,
+            status: readStr(rawBatch, ['status']) || 'pending',
+            submittedAt,
+            submittedAtDisplay: formatTimeArFromIso(submittedAt),
+            reviewedAt: readStr(rawBatch, ['reviewed_at']),
+            items: itemsByBatch.get(bid) || [],
+          };
+        }),
+      );
     }
 
+    // 7. ربط طلبات الفاتورة بالجلسة والطاولة الصحيحة عبر session_id (استخدام requested_at)
     const billsBySession = new Map<string, LiveBillRequest[]>();
-    for (const rawBill of (billReqRes.data || []) as RawRow[]) {
-      const sid = String(rawBill.session_id || '');
-      const createdAt = readStr(rawBill, ['created_at']) || '';
+    for (const rawBill of billReqRes.data || []) {
+      const rowRestId = readStr(rawBill, ['restaurant_id']);
+      if (rowRestId && rowRestId !== cleanRestaurantId) continue;
+
+      const sid = String(rawBill.session_id || '').trim();
+      const linkedSession = sessionById.get(sid);
+      if (!sid || !linkedSession) continue;
+
+      const requestedAt = readStr(rawBill, ['requested_at']) || '';
       const bill: LiveBillRequest = {
         id: String(rawBill.id || ''),
         sessionId: sid,
-        tableId: String(rawBill.table_id || ''),
+        tableId: readStr(linkedSession, ['table_id']),
         status: normalizeBillRequestStatus(rawBill.status),
         note: readStr(rawBill, ['note']) || '',
-        createdAt,
-        createdAtDisplay: formatTimeArFromIso(createdAt),
+        requestedAt,
+        requestedAtDisplay: formatTimeArFromIso(requestedAt),
         handledAt: readStr(rawBill, ['handled_at']),
       };
       const list = billsBySession.get(sid) || [];
@@ -1130,24 +1311,30 @@ export async function loadOpenRestaurantSessions(
       billsBySession.set(sid, list);
     }
 
+    // ضمان ترتيب طلبات الفاتورة من الأحدث للأقدم حسب requested_at
+    for (const list of billsBySession.values()) {
+      list.sort((a, b) => compareByIsoAsc(b.requestedAt, a.requestedAt, b.id, a.id));
+    }
+
     const callsBySession = new Map<string, LiveWaiterCall[]>();
     for (const wc of waiterCalls) {
-      if (!wc.sessionId) continue;
+      if (!wc.sessionId || !sessionById.has(wc.sessionId)) continue;
       const list = callsBySession.get(wc.sessionId) || [];
       list.push(wc);
       callsBySession.set(wc.sessionId, list);
     }
 
-    // 3. بناء الجلسات المفتوحة والمغلقة واستدعاء get_shared_invoice_v1 للجلسات المفتوحة
+    // 8. بناء الجلسات المفتوحة والمغلقة واستدعاء get_shared_invoice_v1 للجلسات المفتوحة
     const openSessions: LiveTableSession[] = [];
     const closedSessions: LiveTableSession[] = [];
 
     for (const rawSession of sessionRows) {
-      const sid = String(rawSession.id || '');
-      const tid = String(rawSession.table_id || '');
-      const tbl = tableById.get(tid);
+      const sid = String(rawSession.id || '').trim();
+      if (!sid) continue;
+      const tid = readStr(rawSession, ['table_id']) || '';
+      const tbl = tid ? tableById.get(tid) : undefined;
       const status = (readStr(rawSession, ['status']) || 'open').toLowerCase();
-      const openedAt = readStr(rawSession, ['opened_at', 'created_at']) || '';
+      const openedAt = readStr(rawSession, ['opened_at']) || '';
       const closedAt = readStr(rawSession, ['closed_at']);
       const batches = batchesBySession.get(sid) || [];
       const sessionItems = itemsBySession.get(sid) || [];
@@ -1160,7 +1347,11 @@ export async function loadOpenRestaurantSessions(
 
       let sharedInvoice = computeInvoiceTotalsFromItems(sessionItems);
       if (status === 'open') {
-        const invRes = await getSharedInvoice(sid, { fallbackItems: sessionItems });
+        const invRes = await getSharedInvoice(sid, {
+          adapter: rpcAdapter,
+          skipConfigCheck: options?.skipConfigCheck,
+          fallbackItems: sessionItems,
+        });
         if (invRes.ok && invRes.data) {
           sharedInvoice = invRes.data;
         }
@@ -1168,7 +1359,7 @@ export async function loadOpenRestaurantSessions(
 
       const sessionObj: LiveTableSession = {
         id: sid,
-        restaurantId,
+        restaurantId: cleanRestaurantId,
         tableId: tid,
         tableNumber: tbl?.number || '—',
         tableName: tbl?.name || 'طاولة',

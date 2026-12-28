@@ -147,6 +147,7 @@ export default function App() {
   const [liveWaiterCalls, setLiveWaiterCalls] = useState<LiveWaiterCall[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState<boolean>(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [realtimeNotice, setRealtimeNotice] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState>({
     visible: false,
     message: '',
@@ -393,6 +394,13 @@ export default function App() {
     onSessionUpdated: () => {
       if (activeAccount?.id) {
         void refreshSessionsFromSupabase(activeAccount.id);
+      }
+    },
+    onStatusChange: (health) => {
+      if (health.state === 'connected') {
+        setRealtimeNotice(null);
+      } else if (health.message) {
+        setRealtimeNotice(health.message);
       }
     },
   });
@@ -1520,6 +1528,7 @@ export default function App() {
                 permissions={permissions}
                 loading={sessionsLoading}
                 error={sessionsError}
+                realtimeNotice={realtimeNotice}
                 onRefresh={
                   isDbConnected && activeAccount?.id
                     ? () => {
