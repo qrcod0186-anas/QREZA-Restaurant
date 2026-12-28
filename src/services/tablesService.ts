@@ -699,7 +699,7 @@ export async function setRestaurantTableServiceStatus(
     const adapter = options?.adapter || defaultRpcAdapter;
     const { data, error } = await adapter.callRpc(SET_TABLE_SERVICE_STATUS_RPC_NAME, {
       p_table_id: cleanTableId,
-      p_service_status: serviceStatus,
+      p_status: serviceStatus,
     });
 
     if (error) {
@@ -724,7 +724,9 @@ export async function setRestaurantTableServiceStatus(
 
     const confirmed = row
       ? readString(row, ['service_status', 'status'])?.toLowerCase()
-      : null;
+      : typeof data === 'string'
+        ? data.trim().toLowerCase()
+        : null;
     const finalStatus: 'open' | 'closed' =
       confirmed === 'open' || confirmed === 'closed' ? confirmed : serviceStatus;
 

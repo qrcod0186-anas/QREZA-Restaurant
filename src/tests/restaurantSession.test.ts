@@ -140,7 +140,7 @@ async function runRestaurantSessionTests(): Promise<void> {
     async callRpc(fn, args) {
       svcCallFn = fn;
       svcCallArgs = args;
-      return { data: { success: true, service_status: args.p_service_status }, error: null };
+      return { data: { success: true, status: args.p_status }, error: null };
     },
   };
   const openRes = await setRestaurantTableServiceStatus(tableId, 'open', {
@@ -150,7 +150,8 @@ async function runRestaurantSessionTests(): Promise<void> {
   assert.equal(openRes.ok, true);
   assert.equal(openRes.data?.serviceStatus, 'open');
   assert.equal(svcCallFn, 'set_restaurant_table_service_status_v1');
-  assert.deepEqual(svcCallArgs, { p_table_id: tableId, p_service_status: 'open' });
+  assert.deepEqual(svcCallArgs, { p_table_id: tableId, p_status: 'open' });
+  assert.equal('p_service_status' in svcCallArgs, false, 'must not send legacy p_service_status');
 
   const closeRes = await setRestaurantTableServiceStatus(tableId, 'closed', {
     adapter: svcAdapter,
@@ -158,7 +159,56 @@ async function runRestaurantSessionTests(): Promise<void> {
   });
   assert.equal(closeRes.ok, true);
   assert.equal(closeRes.data?.serviceStatus, 'closed');
-  assert.deepEqual(svcCallArgs, { p_table_id: tableId, p_service_status: 'closed' });
+  assert.deepEqual(svcCallArgs, { p_table_id: tableId, p_status: 'closed' });
+  assert.equal('p_service_status' in svcCallArgs, false, 'must not send legacy p_service_status');
+
+  const stringReturnRes = await setRestaurantTableServiceStatus(tableId, 'open', {
+    skipConfigCheck: true,
+    adapter: {
+      async callRpc(fn, args) {
+        assert.equal(fn, 'set_restaurant_table_service_status_v1');
+        assert.deepEqual(args, { p_table_id: tableId, p_status: 'open' });
+        return { data: 'open', error: null };
+      },
+    },
+  });
+  assert.equal(stringReturnRes.ok, true);
+  assert.equal(stringReturnRes.data?.serviceStatus, 'open');
+
+  const rpcErrRes = await setRestaurantTableServiceStatus(tableId, 'open', {
+    skipConfigCheck: true,
+    adapter: {
+      async callRpc() {
+        return {
+          data: null,
+          error: {
+            code: 'PGRST202',
+            message:
+              'Could not find the function public.set_restaurant_table_service_status_v1(p_service_status, p_table_id) in the schema cache',
+          },
+        };
+      },
+    },
+  });
+  assert.equal(rpcErrRes.ok, false, 'DB error must never be treated as success');
+
+  const rejectedPayloadRes = await setRestaurantTableServiceStatus(tableId, 'closed', {
+    skipConfigCheck: true,
+    adapter: {
+      async callRpc() {
+        return { data: { success: false, message: 'غير مسموح' }, error: null };
+      },
+    },
+  });
+  assert.equal(rejectedPayloadRes.ok, false, 'success:false payload must never be treated as success');
+
+  const badStatusRes = await setRestaurantTableServiceStatus(
+    tableId,
+    'paused' as 'open',
+    { adapter: svcAdapter, skipConfigCheck: true },
+  );
+  assert.equal(badStatusRes.ok, false);
+  assert.equal(badStatusRes.errorCode, 'VALIDATION_ERROR');
 
   const badTableIdRes = await setRestaurantTableServiceStatus('not-a-uuid', 'open', {
     adapter: svcAdapter,
@@ -166,7 +216,14 @@ async function runRestaurantSessionTests(): Promise<void> {
   });
   assert.equal(badTableIdRes.ok, false);
   assert.equal(badTableIdRes.errorCode, 'INVALID_UUID');
-  results.push('PASS #1: فصل is_active عن service_status (open/closed/null) واستدعاء RPC فتح/إغلاق الطاولة');
+
+  const tablesServiceCheck = fs.readFileSync(path.resolve('src/services/tablesService.ts'), 'utf8');
+  assert.equal(
+    tablesServiceCheck.includes('p_service_status'),
+    false,
+    'tablesService.ts must not contain legacy p_service_status parameter',
+  );
+  results.push('PASS #1: فصل is_active عن service_status والتحقق من المعاملين (p_table_id, p_status) ومعالجة الأخطاء');
 
   // 2 & 3. مراجعة دفعة: قبول صنف ورفض آخر في نفس الدفعة بشكل مستقل + بدون تمرير أسعار
   let batchFn = '';

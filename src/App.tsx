@@ -570,6 +570,7 @@ export default function App() {
         showToast(res.message || 'تعذر تحديث حالة فتح/إغلاق الطاولة.', 'fa-triangle-exclamation');
         return false;
       }
+      const confirmedStatus = res.data?.serviceStatus ?? status;
       const refreshRes = await fetchRestaurantTables(activeAccount.id, true);
       if (refreshRes.ok && refreshRes.data) {
         setAppState((prev) => {
@@ -577,12 +578,29 @@ export default function App() {
           stateRef.current = next;
           return next;
         });
+        showToast(
+          confirmedStatus === 'open'
+            ? 'تم فتح الطاولة لاستقبال العملاء'
+            : 'تم إغلاق الطاولة لاستقبال العملاء',
+        );
+      } else {
+        setAppState((prev) => {
+          const next = {
+            ...prev,
+            tables: prev.tables.map((tbl) =>
+              tbl.id === tableId ? { ...tbl, serviceStatus: confirmedStatus } : tbl,
+            ),
+          };
+          stateRef.current = next;
+          return next;
+        });
+        showToast(
+          confirmedStatus === 'open'
+            ? 'تم فتح خدمة الطاولة لكن تعذر تحديث القائمة بالكامل. اضغط تحديث للتحقق.'
+            : 'تم إغلاق خدمة الطاولة لكن تعذر تحديث القائمة بالكامل. اضغط تحديث للتحقق.',
+          'fa-circle-info',
+        );
       }
-      showToast(
-        status === 'open'
-          ? 'تم فتح الطاولة لاستقبال العملاء'
-          : 'تم إغلاق الطاولة لاستقبال العملاء',
-      );
       return true;
     },
     [activeAccount?.id, isDbConnected, permissions.canManageTableServiceStatus, showToast],
