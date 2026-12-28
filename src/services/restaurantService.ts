@@ -2,10 +2,12 @@ import { isSupabaseConfigured, requireSupabase } from '../lib/supabaseClient';
 import type {
   RestaurantInsert,
   RestaurantRow,
+  RestaurantStaffMemberRow,
   ServiceRow,
 } from '../types/database';
 import { mapRestaurantRowToAccount } from '../types/database';
 import type { RestaurantAccountSummary } from '../types/auth';
+import { normalizeRestaurantRole } from '../utils/rbac';
 import { translateSupabaseError } from './supabaseErrors';
 import type { DbServiceResult } from './supabaseErrors';
 
@@ -94,10 +96,85 @@ export async function fetchRestaurantForUser(
 
     return {
       ok: true,
-      data: mapRestaurantRowToAccount(data, ownerNameFromAuthMetadata, fallbackEmail),
+      data: {
+        ...mapRestaurantRowToAccount(data, ownerNameFromAuthMetadata, fallbackEmail),
+        role: 'owner',
+        staffMemberId: null,
+      },
     };
   } catch (err) {
     const t = translateSupabaseError(err, 'تعذر تحميل بيانات المطعم من قاعدة البيانات.');
+    return { ok: false, errorCode: t.code, message: t.message };
+  }
+}
+
+/**
+ * يتحقق من عضوية المستخدم كموظف (cashier أو waiter) في restaurant_staff_members
+ * فقط إذا لم يكن مالكًا لسجل مطعم في restaurants.
+ */
+export async function fetchStaffMembershipForUser(
+  userId: string,
+  staffNameFromMetadata?: string | null,
+  fallbackEmail?: string | null,
+): Promise<DbServiceResult<RestaurantAccountSummary | null>> {
+  if (!isSupabaseConfigured || !userId || !userId.trim()) {
+    return { ok: true, data: null };
+  }
+
+  try {
+    const client = requireSupabase();
+    const { data: staffRow, error: staffError } = await client
+      .from('restaurant_staff_members')
+      .select('id, restaurant_id, user_id, role, is_active')
+      .eq('user_id', userId)
+      .eq('is_active', true)
+      .maybeSingle<RestaurantStaffMemberRow>();
+
+    if (staffError) {
+      // إذا لم تكن سياسة RLS تسمح أو لم تتوفر عضوية موظف نُرجع null بوضوح
+      if (staffError.code === 'PGRST116' || staffError.code === '42501') {
+        return { ok: true, data: null };
+      }
+      const t = translateSupabaseError(staffError, 'تعذر التحقق من صلاحيات الموظف.');
+      return { ok: false, errorCode: t.code, message: t.message };
+    }
+
+    if (!staffRow || !staffRow.is_active) {
+      return { ok: true, data: null };
+    }
+
+    const role = normalizeRestaurantRole(staffRow.role);
+    if (!role || role === 'owner') {
+      return { ok: true, data: null };
+    }
+
+    const { data: restRow, error: restError } = await client
+      .from('restaurants')
+      .select(
+        'id, owner_user_id, service_id, restaurant_name, legal_name, description, phone, email, address, logo_url, banner_url, registration_status, admin_notes, approved_by, approved_at',
+      )
+      .eq('id', staffRow.restaurant_id)
+      .maybeSingle<RestaurantRow>();
+
+    if (restError) {
+      const t = translateSupabaseError(restError, 'تعذر تحميل بيانات المطعم المرتبط بحساب الموظف.');
+      return { ok: false, errorCode: t.code, message: t.message };
+    }
+
+    if (!restRow) {
+      return { ok: true, data: null };
+    }
+
+    return {
+      ok: true,
+      data: {
+        ...mapRestaurantRowToAccount(restRow, staffNameFromMetadata, fallbackEmail),
+        role,
+        staffMemberId: staffRow.id,
+      },
+    };
+  } catch (err) {
+    const t = translateSupabaseError(err, 'تعذر التحقق من عضوية الموظف.');
     return { ok: false, errorCode: t.code, message: t.message };
   }
 }

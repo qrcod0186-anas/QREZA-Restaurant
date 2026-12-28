@@ -40,10 +40,14 @@ export interface ForgotPasswordInput {
   email: string;
 }
 
+export type RestaurantRole = 'owner' | 'cashier' | 'waiter';
+
 export interface RestaurantAccountSummary {
   id: string | null;
   ownerUserId?: string | null;
   serviceId?: string | null;
+  role?: RestaurantRole;
+  staffMemberId?: string | null;
   restaurantName: string;
   legalName?: string | null;
   description?: string | null;

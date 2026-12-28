@@ -225,6 +225,7 @@ export interface RestaurantTableRow {
   qr_card_id: string | null;
   sort_order: number;
   is_active: boolean;
+  service_status?: string | null;
   archived_at: string | null;
 }
 
@@ -236,15 +237,31 @@ export interface RestaurantTableInsert {
   qr_card_id?: string | null;
   sort_order?: number;
   is_active?: boolean;
+  service_status?: string | null;
   archived_at?: string | null;
 }
 
 export type RestaurantTableUpdate = Partial<
   Pick<
     RestaurantTableRow,
-    'table_number' | 'table_name' | 'seats' | 'qr_card_id' | 'sort_order' | 'is_active' | 'archived_at'
+    | 'table_number'
+    | 'table_name'
+    | 'seats'
+    | 'qr_card_id'
+    | 'sort_order'
+    | 'is_active'
+    | 'service_status'
+    | 'archived_at'
   >
 >;
+
+export interface RestaurantStaffMemberRow {
+  id: string;
+  restaurant_id: string;
+  user_id: string;
+  role: string;
+  is_active: boolean;
+}
 
 /* ========================
  * دوال التحويل الصريحة بين قاعدة البيانات وأنواع التطبيق
@@ -410,6 +427,16 @@ export function mapModifierGroupRow(
   };
 }
 
+export function normalizeTableServiceStatus(
+  raw: string | null | undefined,
+): TableInfo['serviceStatus'] {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'open') return 'open';
+  if (normalized === 'closed') return 'closed';
+  return null;
+}
+
 export function mapTableRow(
   row: RestaurantTableRow,
   existingStatus: TableInfo['status'] = 'available',
@@ -419,8 +446,9 @@ export function mapTableRow(
     number: row.table_number,
     name: row.table_name?.trim() || `طاولة ${row.table_number}`,
     seats: Number(row.seats ?? 4),
-    // الحالة التشغيلية (متاحة/مشغولة/محجوزة) تظل محلية في نظام الفواتير ولا تأتي من جدول تعريف الطاولات
+    // الحالة التشغيلية المحلية تظل منفصلة عن service_status وعن حالة الجلسة
     status: existingStatus,
+    serviceStatus: normalizeTableServiceStatus(row.service_status),
     qrCardId: row.qr_card_id,
     sortOrder: Number(row.sort_order ?? 0),
     isActive: Boolean(row.is_active),

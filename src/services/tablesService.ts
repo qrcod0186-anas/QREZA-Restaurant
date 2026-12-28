@@ -495,7 +495,7 @@ export async function fetchRestaurantTables(
     let query = client
       .from('restaurant_tables')
       .select(
-        'id, restaurant_id, table_number, table_name, seats, qr_card_id, sort_order, is_active, archived_at',
+        'id, restaurant_id, table_number, table_name, seats, qr_card_id, sort_order, is_active, service_status, archived_at',
       )
       .eq('restaurant_id', restaurantId)
       .order('sort_order', { ascending: true });
@@ -551,7 +551,7 @@ export async function createRestaurantTable(
       .from('restaurant_tables')
       .insert(payload)
       .select(
-        'id, restaurant_id, table_number, table_name, seats, qr_card_id, sort_order, is_active, archived_at',
+        'id, restaurant_id, table_number, table_name, seats, qr_card_id, sort_order, is_active, service_status, archived_at',
       )
       .single<RestaurantTableRow>();
 
@@ -600,7 +600,7 @@ export async function updateRestaurantTable(
       .eq('id', tableId)
       .eq('restaurant_id', restaurantId)
       .select(
-        'id, restaurant_id, table_number, table_name, seats, qr_card_id, sort_order, is_active, archived_at',
+        'id, restaurant_id, table_number, table_name, seats, qr_card_id, sort_order, is_active, service_status, archived_at',
       )
       .single<RestaurantTableRow>();
 
@@ -634,7 +634,7 @@ export async function setTableArchivedState(
       .eq('id', tableId)
       .eq('restaurant_id', restaurantId)
       .select(
-        'id, restaurant_id, table_number, table_name, seats, qr_card_id, sort_order, is_active, archived_at',
+        'id, restaurant_id, table_number, table_name, seats, qr_card_id, sort_order, is_active, service_status, archived_at',
       )
       .single<RestaurantTableRow>();
 
@@ -649,6 +649,94 @@ export async function setTableArchivedState(
     return { ok: true, data: mapTableRow(data, existingStatus) };
   } catch (err) {
     const t = translateSupabaseError(err, 'تعذر تحديث حالة أرشفة الطاولة.');
+    return { ok: false, errorCode: t.code, message: t.message };
+  }
+}
+
+export const SET_TABLE_SERVICE_STATUS_RPC_NAME = 'set_restaurant_table_service_status_v1';
+
+/**
+ * يفتح أو يغلق الطاولة لاستقبال العملاء (service_status) عبر RPC الخادم.
+ * يحافظ على الفصل التام بين:
+ * - is_active: تفعيل سجل الطاولة.
+ * - service_status: فتح/إغلاق الطاولة لاستقبال العملاء.
+ * - session.status: حالة جلسة الفاتورة.
+ */
+export async function setRestaurantTableServiceStatus(
+  tableId: string,
+  serviceStatus: 'open' | 'closed',
+  options?: {
+    adapter?: TableQrRpcAdapter;
+    skipConfigCheck?: boolean;
+  },
+): Promise<DbServiceResult<{ tableId: string; serviceStatus: 'open' | 'closed' }>> {
+  const cleanTableId = tableId.trim();
+  if (!isValidUuid(cleanTableId)) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_UUID',
+      message: 'معرّف الطاولة غير صالح.',
+    };
+  }
+
+  if (serviceStatus !== 'open' && serviceStatus !== 'closed') {
+    return {
+      ok: false,
+      errorCode: 'VALIDATION_ERROR',
+      message: 'حالة خدمة الطاولة غير صالحة (المسموح: open أو closed).',
+    };
+  }
+
+  if (!options?.skipConfigCheck && !isSupabaseConfigured) {
+    return {
+      ok: false,
+      errorCode: 'AUTH_NOT_CONFIGURED',
+      message: 'متغيرات اتصال Supabase غير مضبوطة.',
+    };
+  }
+
+  try {
+    const adapter = options?.adapter || defaultRpcAdapter;
+    const { data, error } = await adapter.callRpc(SET_TABLE_SERVICE_STATUS_RPC_NAME, {
+      p_table_id: cleanTableId,
+      p_service_status: serviceStatus,
+    });
+
+    if (error) {
+      const t = translateSupabaseError(
+        error,
+        serviceStatus === 'open'
+          ? 'تعذر فتح الطاولة لاستقبال العملاء.'
+          : 'تعذر إغلاق الطاولة.',
+      );
+      return { ok: false, errorCode: t.code, message: t.message };
+    }
+
+    const row = unwrapRpcObject(data);
+    if (row && row.success === false) {
+      const serverMsg = readString(row, ['message', 'error', 'reason']);
+      return {
+        ok: false,
+        errorCode: serverMsg || 'SERVICE_STATUS_REJECTED',
+        message: serverMsg || 'رفض الخادم تغيير حالة فتح/إغلاق الطاولة.',
+      };
+    }
+
+    const confirmed = row
+      ? readString(row, ['service_status', 'status'])?.toLowerCase()
+      : null;
+    const finalStatus: 'open' | 'closed' =
+      confirmed === 'open' || confirmed === 'closed' ? confirmed : serviceStatus;
+
+    return {
+      ok: true,
+      data: {
+        tableId: cleanTableId,
+        serviceStatus: finalStatus,
+      },
+    };
+  } catch (err) {
+    const t = translateSupabaseError(err, 'تعذر تحديث حالة فتح الطاولة.');
     return { ok: false, errorCode: t.code, message: t.message };
   }
 }

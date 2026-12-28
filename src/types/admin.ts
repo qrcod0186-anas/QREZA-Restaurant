@@ -135,6 +135,7 @@ export interface MenuItem {
 }
 
 export type TableStatus = 'available' | 'occupied' | 'reserved';
+export type TableServiceStatus = 'open' | 'closed';
 
 export interface TableInfo {
   id: string;
@@ -142,6 +143,8 @@ export interface TableInfo {
   name: string;
   seats: number;
   status: TableStatus;
+  /** حالة فتح الطاولة لاستقبال العملاء من قاعدة البيانات (منفصلة عن isActive وحالة الجلسة) */
+  serviceStatus?: TableServiceStatus | null;
   qrCardId?: string | null;
   sortOrder?: number;
   isActive?: boolean;

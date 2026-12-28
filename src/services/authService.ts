@@ -23,6 +23,7 @@ import {
 import {
   createRestaurantRecord,
   fetchRestaurantForUser,
+  fetchStaffMembershipForUser,
 } from './restaurantService';
 
 /**
@@ -368,11 +369,19 @@ export const authService: AuthServiceAdapter = {
       }
 
       if (!restRes.data) {
+        const staffRes = await fetchStaffMembershipForUser(
+          data.user.id,
+          ownerName,
+          data.user.email,
+        );
+        if (staffRes.ok && staffRes.data) {
+          return { ok: true, data: staffRes.data };
+        }
         return {
           ok: false,
           errorCode: 'RESTAURANT_PROFILE_MISSING',
           message:
-            'تم التحقق من حساب الدخول بنجاح، ولكن لا يوجد سجل مطعم مرتبط به بعد. يرجى استكمال بيانات المطعم لتقديم طلب الاعتماد.',
+            'تم التحقق من حساب الدخول بنجاح، ولكن لا يوجد سجل مطعم أو عضوية موظف مرتبطة به بعد. يرجى استكمال بيانات المطعم لتقديم طلب الاعتماد.',
         };
       }
 
@@ -483,10 +492,18 @@ export const authService: AuthServiceAdapter = {
       }
 
       if (!restRes.data) {
+        const staffRes = await fetchStaffMembershipForUser(
+          user.id,
+          readOwnerNameFromMetadata(user.user_metadata),
+          user.email,
+        );
+        if (staffRes.ok && staffRes.data) {
+          return { ok: true, data: staffRes.data };
+        }
         return {
           ok: false,
           errorCode: 'RESTAURANT_PROFILE_MISSING',
-          message: 'يوجد حساب دخول نشط دون سجل مطعم مرتبط به بعد.',
+          message: 'يوجد حساب دخول نشط دون سجل مطعم أو عضوية موظف مرتبطة به بعد.',
         };
       }
 

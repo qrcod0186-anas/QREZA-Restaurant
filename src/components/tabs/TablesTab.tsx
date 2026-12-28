@@ -24,9 +24,17 @@ interface TablesTabProps {
   dbError?: string | null;
   /** خريطة مؤقتة بالذاكرة لحالات البطاقات المؤكدة من RPC خلال الجلسة الحالية (مثل active) */
   confirmedCardStatuses?: Record<string, string>;
+  /** معرّفات الطاولات التي لديها جلسة فاتورة مفتوحة حاليًا (منفصلة عن is_active وservice_status) */
+  openSessionTableIds?: string[];
+  canManageCatalog?: boolean;
+  canManageServiceStatus?: boolean;
   onAddTable?: () => void;
   onSaveTable?: (input: TableFormInput, editingId?: string) => Promise<SaveTableResult>;
   onToggleArchiveTable?: (tableId: string, archived: boolean) => Promise<boolean>;
+  onSetServiceStatus?: (
+    tableId: string,
+    status: 'open' | 'closed',
+  ) => Promise<boolean>;
   onNotifyCustomerLinkUnavailable: (tableNumber: string) => void;
   onOpenOrdersTab?: () => void;
 }
@@ -47,13 +55,18 @@ export function TablesTab({
   dbSyncStatus = 'unconfigured',
   dbError = null,
   confirmedCardStatuses = {},
+  openSessionTableIds = [],
+  canManageCatalog = true,
+  canManageServiceStatus = true,
   onAddTable,
   onSaveTable,
   onToggleArchiveTable,
+  onSetServiceStatus,
   onNotifyCustomerLinkUnavailable,
   onOpenOrdersTab,
 }: TablesTabProps) {
   const [modalOpen, setModalOpen] = useState(false);
+  const [serviceStatusUpdatingId, setServiceStatusUpdatingId] = useState<string | null>(null);
   const [editingTable, setEditingTable] = useState<TableInfo | null>(null);
   const [tableNumber, setTableNumber] = useState('');
   const [tableName, setTableName] = useState('');
@@ -274,13 +287,15 @@ export function TablesTab({
             تُربط وتُفعّل بطاقات QR عبر مسح الكاميرا ودالة الخادم الذرية الواحدة مع منع التكرار وتحديث الحالة من قاعدة البيانات.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openNewModal}
-          className="px-3 py-1.5 rounded-xl bg-gold text-obsidian text-xs font-bold"
-        >
-          + إضافة طاولة
-        </button>
+        {canManageCatalog && (
+          <button
+            type="button"
+            onClick={openNewModal}
+            className="px-3 py-1.5 rounded-xl bg-gold text-obsidian text-xs font-bold"
+          >
+            + إضافة طاولة
+          </button>
+        )}
       </div>
 
       {state.tables.length === 0 ? (
@@ -292,6 +307,10 @@ export function TablesTab({
           {state.tables.map((t) => {
             const openOrder = getActiveInvoiceForTable(state, t.id);
             const st = STATUS_MAP[t.status] || STATUS_MAP.available;
+            const hasOpenSession = openSessionTableIds.includes(t.id);
+            const isServiceOpen = t.serviceStatus === 'open';
+            const isServiceClosed = t.serviceStatus === 'closed';
+            const isUpdatingService = serviceStatusUpdatingId === t.id;
             const newCount = openOrder ? getUnprocessedBatches(openOrder).length : 0;
             const total = openOrder
               ? calculateTotals(state, flattenOrderItems(openOrder), openOrder.couponCode)
@@ -318,10 +337,94 @@ export function TablesTab({
                       {archivedCount > 0 ? ` • أرشيف: ${archivedCount}` : ''}
                     </div>
                   </div>
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${st[1]}`}>
-                    {st[0]}
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      isServiceOpen
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : isServiceClosed
+                          ? 'bg-neutral-600/30 text-neutral-300'
+                          : st[1]
+                    }`}
+                  >
+                    {isServiceOpen
+                      ? 'مفتوحة للعملاء'
+                      : isServiceClosed
+                        ? 'مغلقة للعملاء'
+                        : st[0]}
                   </span>
                 </div>
+
+                {/* فصل صريح بين الحالات الثلاث: is_active / service_status / session.status */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span
+                    className={`px-2 py-0.5 rounded-lg border font-bold ${
+                      t.isActive
+                        ? 'bg-blue-500/10 border-blue-500/35 text-blue-200'
+                        : 'bg-red-500/10 border-red-500/35 text-red-200'
+                    }`}
+                  >
+                    السجل: {t.isActive ? 'مفعّل' : 'معطّل'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-lg border font-bold ${
+                      isServiceOpen
+                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                        : isServiceClosed
+                          ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                          : 'bg-neutral-600/20 border-neutral-500/30 text-neutral-300'
+                    }`}
+                  >
+                    الخدمة: {isServiceOpen ? 'مفتوحة' : isServiceClosed ? 'مغلقة' : 'غير محددة'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-lg border font-bold ${
+                      hasOpenSession
+                        ? 'bg-gold/15 border-gold/40 text-gold-light'
+                        : 'bg-charcoal border-white/10 text-neutral-400'
+                    }`}
+                  >
+                    الجلسة: {hasOpenSession ? 'مفتوحة' : 'لا توجد'}
+                  </span>
+                </div>
+
+                {canManageServiceStatus && onSetServiceStatus && !isArchived && (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isUpdatingService || isServiceOpen}
+                      onClick={async () => {
+                        if (isUpdatingService) return;
+                        setServiceStatusUpdatingId(t.id);
+                        try {
+                          await onSetServiceStatus(t.id, 'open');
+                        } finally {
+                          setServiceStatusUpdatingId(null);
+                        }
+                      }}
+                      className="flex-1 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-[11px] font-bold hover:bg-emerald-500/25 disabled:opacity-45"
+                    >
+                      <i className="fa-solid fa-door-open ml-1" />
+                      فتح الطاولة
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isUpdatingService || isServiceClosed}
+                      onClick={async () => {
+                        if (isUpdatingService) return;
+                        setServiceStatusUpdatingId(t.id);
+                        try {
+                          await onSetServiceStatus(t.id, 'closed');
+                        } finally {
+                          setServiceStatusUpdatingId(null);
+                        }
+                      }}
+                      className="flex-1 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px] font-bold hover:bg-amber-500/25 disabled:opacity-45"
+                    >
+                      <i className="fa-solid fa-door-closed ml-1" />
+                      إغلاق الطاولة
+                    </button>
+                  </div>
+                )}
 
                 {(t.qrCardId || onSaveTable) && (
                   <div className="p-2 rounded-xl bg-charcoal/70 border border-gold/15 text-[10px] flex items-center justify-between gap-2">
@@ -384,7 +487,7 @@ export function TablesTab({
                       عرض الفاتورة
                     </button>
                   )}
-                  {onSaveTable && (
+                  {canManageCatalog && onSaveTable && (
                     <button
                       type="button"
                       onClick={() => openEditModal(t)}
@@ -394,7 +497,7 @@ export function TablesTab({
                       <i className="fa-solid fa-pen" />
                     </button>
                   )}
-                  {onToggleArchiveTable && (
+                  {canManageCatalog && onToggleArchiveTable && (
                     <button
                       type="button"
                       onClick={() => onToggleArchiveTable(t.id, !isArchived)}

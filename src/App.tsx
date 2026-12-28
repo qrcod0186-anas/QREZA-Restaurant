@@ -47,17 +47,34 @@ import type { ModifierGroupFormInput } from './services/modifierService';
 import {
   bindAndActivateRestaurantTableCard,
   fetchRestaurantTables,
+  setRestaurantTableServiceStatus,
   setTableArchivedState,
   updateRestaurantTable,
 } from './services/tablesService';
 import type { SaveTableResult, TableFormInput } from './services/tablesService';
+import {
+  addCashierInvoiceItem,
+  closeTableInvoiceSession,
+  handleBillRequest,
+  loadOpenRestaurantSessions,
+  resolveWaiterCall,
+  reviewOrderBatch,
+} from './services/restaurantSessionService';
+import type {
+  AddCashierItemInput,
+  BatchItemDecisionInput,
+  BillRequestActionStatus,
+  LiveTableSession,
+  LiveWaiterCall,
+  SessionActionResult,
+} from './services/restaurantSessionService';
+import { useRestaurantRealtime } from './hooks/useRestaurantRealtime';
 import { createDefaultState } from './constants/adminData';
 import type {
   AdminTabKey,
   AfterBillPolicy,
   AppState,
   FeatureFlags,
-  OrderStatusKey,
   PricingSettings,
 } from './types/admin';
 import type {
@@ -65,9 +82,11 @@ import type {
   RestaurantAccountSummary,
 } from './types/auth';
 import {
-  getActiveInvoices,
-  getUnprocessedBatches,
-} from './utils/invoiceEngine';
+  ROLE_LABELS_AR,
+  canAccessAdminTab,
+  getDefaultTabForRole,
+  getRolePermissions,
+} from './utils/rbac';
 import {
   APP_LOGO_URL,
   runSplashSessionBootstrap,
@@ -123,6 +142,11 @@ export default function App() {
   );
   const [dbError, setDbError] = useState<string | null>(null);
   const [confirmedCardStatuses, setConfirmedCardStatuses] = useState<Record<string, string>>({});
+  const [openSessions, setOpenSessions] = useState<LiveTableSession[]>([]);
+  const [closedSessions, setClosedSessions] = useState<LiveTableSession[]>([]);
+  const [liveWaiterCalls, setLiveWaiterCalls] = useState<LiveWaiterCall[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState<boolean>(false);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState>({
     visible: false,
     message: '',
@@ -235,7 +259,62 @@ export default function App() {
     setAppState(empty);
     setDbError(null);
     setConfirmedCardStatuses({});
+    setOpenSessions([]);
+    setClosedSessions([]);
+    setLiveWaiterCalls([]);
+    setSessionsError(null);
+    setSessionsLoading(false);
     setDbSyncStatus(isSupabaseConfigured ? 'idle' : 'unconfigured');
+  }, []);
+
+  const permissions = getRolePermissions(activeAccount?.role);
+
+  useEffect(() => {
+    if (authView === 'dashboard' && activeAccount && !canAccessAdminTab(permissions, currentAdminTab)) {
+      setCurrentAdminTab(getDefaultTabForRole(permissions));
+    }
+  }, [authView, activeAccount, permissions, currentAdminTab]);
+
+  const refreshSessionsFromSupabase = useCallback(
+    async (restaurantId: string, tablesOverride?: AppState['tables']) => {
+      if (!isSupabaseConfigured || !restaurantId || !restaurantId.trim()) return;
+      setSessionsLoading(true);
+      setSessionsError(null);
+      try {
+        const tables = tablesOverride ?? stateRef.current.tables;
+        const res = await loadOpenRestaurantSessions(restaurantId, tables);
+        if (!res.ok || !res.data) {
+          setSessionsError(res.message || 'تعذر تحميل الجلسات والطلبات من قاعدة البيانات.');
+          return;
+        }
+        setOpenSessions(res.data.openSessions);
+        setClosedSessions(res.data.closedSessions);
+        setLiveWaiterCalls(res.data.waiterCalls);
+        setSessionsError(null);
+      } finally {
+        setSessionsLoading(false);
+      }
+    },
+    [],
+  );
+
+  const refreshMenuOnlyFromSupabase = useCallback(async (restaurantId: string) => {
+    if (!isSupabaseConfigured || !restaurantId || !restaurantId.trim()) return;
+    const [menuRes, modRes] = await Promise.all([
+      fetchRestaurantMenu(restaurantId, false),
+      fetchModifierGroups(restaurantId, false),
+    ]);
+    if (!menuRes.ok || !modRes.ok) return;
+    setAppState((prev) => {
+      const next: AppState = {
+        ...prev,
+        categories: menuRes.data?.categories || [],
+        items: menuRes.data?.items || [],
+        modifierGroups: modRes.data || [],
+      };
+      stateRef.current = next;
+      return next;
+    });
   }, []);
 
   const syncCatalogFromSupabase = useCallback(
@@ -269,6 +348,7 @@ export default function App() {
         return;
       }
 
+      const loadedTables = tablesRes.data || [];
       // تحديث البيانات المعروضة من قاعدة البيانات فقط
       setAppState((prev) => {
         const next: AppState = {
@@ -282,15 +362,16 @@ export default function App() {
           categories: menuRes.data?.categories || [],
           items: menuRes.data?.items || [],
           modifierGroups: modRes.data || [],
-          tables: tablesRes.data || [],
+          tables: loadedTables,
         };
         stateRef.current = next;
         return next;
       });
       setDbSyncStatus('ready');
       setDbError(null);
+      void refreshSessionsFromSupabase(restaurantId, loadedTables);
     },
-    [showToast],
+    [refreshSessionsFromSupabase, showToast],
   );
 
   useEffect(() => {
@@ -298,6 +379,23 @@ export default function App() {
       void syncCatalogFromSupabase(activeAccount);
     }
   }, [authView, isDbConnected, activeAccount, syncCatalogFromSupabase]);
+
+  // قنوات Realtime الخاصة بالمنيو والجلسات المفتوحة — تعيد جلب البيانات من قاعدة البيانات دائمًا
+  useRestaurantRealtime({
+    enabled: Boolean(authView === 'dashboard' && isDbConnected && activeAccount?.id),
+    restaurantId: activeAccount?.id ?? null,
+    openSessionIds: openSessions.map((s) => s.id),
+    onMenuUpdated: () => {
+      if (activeAccount?.id) {
+        void refreshMenuOnlyFromSupabase(activeAccount.id);
+      }
+    },
+    onSessionUpdated: () => {
+      if (activeAccount?.id) {
+        void refreshSessionsFromSupabase(activeAccount.id);
+      }
+    },
+  });
 
   const notifyDbTablePending = useCallback(
     (featureLabel: string) => {
@@ -345,61 +443,149 @@ export default function App() {
     closeConfirmDialog();
   }, [confirmState, closeConfirmDialog]);
 
-  // حساب عدد التنبيهات (الدفعات الجديدة غير المعالجة + طلبات الفاتورة + استدعاءات النادل المعلقة)
-  const activeInvoices = getActiveInvoices(appState);
-  const newBatchesAlertCount = activeInvoices.reduce(
-    (sum, inv) => sum + getUnprocessedBatches(inv).length,
+  // حساب عدد التنبيهات الحية من قاعدة البيانات
+  const newBatchesAlertCount = openSessions.reduce((sum, s) => sum + s.newBatchesCount, 0);
+  const billRequestedAlertCount = openSessions.reduce(
+    (sum, s) =>
+      sum + s.billRequests.filter((b) => b.status === 'pending' || b.status === 'acknowledged').length,
     0,
   );
-  const billRequestedAlertCount = activeInvoices.filter(
-    (o) => o.status === 'bill_requested',
-  ).length;
-  const waiterAlertCount = appState.waiterCalls.filter(
-    (c) => c.status === 'pending',
-  ).length;
+  const waiterAlertCount = liveWaiterCalls.filter((c) => c.status === 'pending').length;
   const totalAlerts = newBatchesAlertCount + billRequestedAlertCount + waiterAlertCount;
 
-  // إجراءات الطلبات والفواتير والدفعات (تتطلب جداول قاعدة البيانات — بدون تخزين محلي)
+  // إجراءات الجلسات والطلبات والفواتير الحقيقية عبر RPC
   const handleResolveWaiterCall = useCallback(
-    (_id: string) => {
-      notifyDbTablePending('استدعاءات النادل');
+    async (waiterCallId: string): Promise<SessionActionResult<unknown>> => {
+      if (!isDbConnected || !activeAccount?.id || !permissions.canResolveWaiterCalls) {
+        const msg = 'ليس لديك صلاحية لحل استدعاءات الويتر.';
+        showToast(msg, 'fa-triangle-exclamation');
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: msg };
+      }
+      const res = await resolveWaiterCall(waiterCallId);
+      if (!res.ok) {
+        showToast(res.message || 'تعذر حل استدعاء الويتر.', 'fa-triangle-exclamation');
+        return res;
+      }
+      showToast('تم حل استدعاء الويتر وتحديث الحالة');
+      await refreshSessionsFromSupabase(activeAccount.id);
+      return res;
     },
-    [notifyDbTablePending],
+    [activeAccount?.id, isDbConnected, permissions.canResolveWaiterCalls, refreshSessionsFromSupabase, showToast],
   );
 
-  const handleUpdateOrderStatus = useCallback(
-    (_orderId: string, _status: OrderStatusKey) => {
-      notifyDbTablePending('إدارة الطلبات والفواتير');
+  const handleReviewBatch = useCallback(
+    async (
+      batchId: string,
+      decisions: BatchItemDecisionInput[],
+      alreadyReviewedItemIds: Set<string>,
+    ): Promise<SessionActionResult<unknown>> => {
+      if (!isDbConnected || !activeAccount?.id || !permissions.canReviewBatches) {
+        const msg = 'ليس لديك صلاحية لمراجعة دفعات الطلبات.';
+        showToast(msg, 'fa-triangle-exclamation');
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: msg };
+      }
+      const res = await reviewOrderBatch(batchId, decisions, { alreadyReviewedItemIds });
+      if (!res.ok) {
+        showToast(res.message || 'تعذر اعتماد مراجعة الدفعة.', 'fa-triangle-exclamation');
+        return res;
+      }
+      showToast('تم اعتماد مراجعة الدفعة وتحديث الفاتورة المشتركة');
+      await refreshSessionsFromSupabase(activeAccount.id);
+      return res;
     },
-    [notifyDbTablePending],
+    [activeAccount?.id, isDbConnected, permissions.canReviewBatches, refreshSessionsFromSupabase, showToast],
   );
 
-  const handleUpdateBatchStatus = useCallback(
-    (_orderId: string, _batchId: string, _status: OrderStatusKey) => {
-      notifyDbTablePending('إدارة الدفعات');
+  const handleAddManualItem = useCallback(
+    async (input: AddCashierItemInput): Promise<SessionActionResult<unknown>> => {
+      if (!isDbConnected || !activeAccount?.id || !permissions.canAddManualItems) {
+        const msg = 'ليس لديك صلاحية لإضافة أصناف يدوية.';
+        showToast(msg, 'fa-triangle-exclamation');
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: msg };
+      }
+      const res = await addCashierInvoiceItem(input);
+      if (!res.ok) {
+        showToast(res.message || 'تعذر إضافة الصنف اليدوي.', 'fa-triangle-exclamation');
+        return res;
+      }
+      showToast('تمت إضافة الصنف اليدوي إلى الفاتورة');
+      await refreshSessionsFromSupabase(activeAccount.id);
+      return res;
     },
-    [notifyDbTablePending],
+    [activeAccount?.id, isDbConnected, permissions.canAddManualItems, refreshSessionsFromSupabase, showToast],
   );
 
-  const handleProcessBatch = useCallback(
-    (_invoiceId: string, _batchId: string, _unavailableCartItemIds: string[]) => {
-      notifyDbTablePending('معالجة الدفعات');
+  const handleBillRequestStatus = useCallback(
+    async (
+      billRequestId: string,
+      status: BillRequestActionStatus,
+    ): Promise<SessionActionResult<unknown>> => {
+      if (!isDbConnected || !activeAccount?.id || !permissions.canManageBillRequests) {
+        const msg = 'ليس لديك صلاحية لإدارة طلبات الفاتورة.';
+        showToast(msg, 'fa-triangle-exclamation');
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: msg };
+      }
+      const res = await handleBillRequest(billRequestId, status);
+      if (!res.ok) {
+        showToast(res.message || 'تعذر تحديث طلب الفاتورة.', 'fa-triangle-exclamation');
+        return res;
+      }
+      showToast('تم تحديث حالة طلب الفاتورة');
+      await refreshSessionsFromSupabase(activeAccount.id);
+      return res;
     },
-    [notifyDbTablePending],
+    [activeAccount?.id, isDbConnected, permissions.canManageBillRequests, refreshSessionsFromSupabase, showToast],
   );
 
-  const handleReopenOrder = useCallback(
-    (_orderId: string) => {
-      notifyDbTablePending('إعادة فتح الفواتير');
+  const handleCloseSession = useCallback(
+    async (
+      sessionId: string,
+      pendingItemsCount: number,
+    ): Promise<SessionActionResult<unknown>> => {
+      if (!isDbConnected || !activeAccount?.id || !permissions.canCloseSessions) {
+        const msg = 'ليس لديك صلاحية لإغلاق الفواتير والجلسات.';
+        showToast(msg, 'fa-triangle-exclamation');
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: msg };
+      }
+      const res = await closeTableInvoiceSession(sessionId, { pendingItemsCount });
+      if (!res.ok) {
+        showToast(res.message || 'تعذر إغلاق جلسة الفاتورة.', 'fa-triangle-exclamation');
+        return res;
+      }
+      showToast('تم إغلاق الفاتورة وإنهاء الجلسة — مسح QR لاحقًا يبدأ جلسة جديدة');
+      await refreshSessionsFromSupabase(activeAccount.id);
+      return res;
     },
-    [notifyDbTablePending],
+    [activeAccount?.id, isDbConnected, permissions.canCloseSessions, refreshSessionsFromSupabase, showToast],
   );
 
-  const handleCloseInvoice = useCallback(
-    (_invoiceId: string) => {
-      notifyDbTablePending('إغلاق وأرشفة الفواتير');
+  const handleSetTableServiceStatus = useCallback(
+    async (tableId: string, status: 'open' | 'closed'): Promise<boolean> => {
+      if (!isDbConnected || !activeAccount?.id || !permissions.canManageTableServiceStatus) {
+        showToast('ليس لديك صلاحية لفتح أو إغلاق الطاولات.', 'fa-triangle-exclamation');
+        return false;
+      }
+      const res = await setRestaurantTableServiceStatus(tableId, status);
+      if (!res.ok) {
+        showToast(res.message || 'تعذر تحديث حالة فتح/إغلاق الطاولة.', 'fa-triangle-exclamation');
+        return false;
+      }
+      const refreshRes = await fetchRestaurantTables(activeAccount.id, true);
+      if (refreshRes.ok && refreshRes.data) {
+        setAppState((prev) => {
+          const next = { ...prev, tables: refreshRes.data! };
+          stateRef.current = next;
+          return next;
+        });
+      }
+      showToast(
+        status === 'open'
+          ? 'تم فتح الطاولة لاستقبال العملاء'
+          : 'تم إغلاق الطاولة لاستقبال العملاء',
+      );
+      return true;
     },
-    [notifyDbTablePending],
+    [activeAccount?.id, isDbConnected, permissions.canManageTableServiceStatus, showToast],
   );
 
   // إجراءات إدارة المنيو (قاعدة بيانات Supabase فقط)
@@ -1272,6 +1458,10 @@ export default function App() {
                         ? 'قاعدة البيانات غير مهيّأة'
                         : 'قاعدة البيانات فقط'}
               </span>
+              <span className="px-3 py-1 rounded-full bg-gold/15 border border-gold/40 text-gold-light text-[11px] font-bold">
+                <i className="fa-solid fa-user-shield ml-1" />
+                {ROLE_LABELS_AR[permissions.role]}
+              </span>
               <button
                 type="button"
                 onClick={handleSignOut}
@@ -1285,7 +1475,7 @@ export default function App() {
 
           {/* تبويبات لوحة التحكم */}
           <div className="bg-obsidian/60 border-b border-gold/20 px-4 py-2 flex gap-2 overflow-x-auto no-scrollbar">
-            {ADMIN_TABS.map((tab) => (
+            {ADMIN_TABS.filter((tab) => canAccessAdminTab(permissions, tab.key)).map((tab) => (
               <button
                 key={tab.key}
                 type="button"
@@ -1301,16 +1491,30 @@ export default function App() {
 
           {/* محتوى تبويبات الإدارة */}
           <div className="p-4 sm:p-6 flex-grow overflow-y-auto" id="adminTabContent">
-            {currentAdminTab === 'summary' && <SummaryTab state={appState} />}
+            {currentAdminTab === 'summary' && permissions.canViewSummary && (
+              <SummaryTab state={appState} />
+            )}
             {currentAdminTab === 'orders' && (
               <OrdersTab
-                state={appState}
+                openSessions={openSessions}
+                closedSessions={closedSessions}
+                waiterCalls={liveWaiterCalls}
+                permissions={permissions}
+                loading={sessionsLoading}
+                error={sessionsError}
+                onRefresh={
+                  isDbConnected && activeAccount?.id
+                    ? () => {
+                        const rid = activeAccount.id;
+                        if (rid) void refreshSessionsFromSupabase(rid);
+                      }
+                    : undefined
+                }
+                onReviewBatch={handleReviewBatch}
+                onAddManualItem={handleAddManualItem}
+                onCloseSession={handleCloseSession}
+                onHandleBillRequest={handleBillRequestStatus}
                 onResolveWaiterCall={handleResolveWaiterCall}
-                onUpdateOrderStatus={handleUpdateOrderStatus}
-                onUpdateBatchStatus={handleUpdateBatchStatus}
-                onProcessBatch={handleProcessBatch}
-                onReopenOrder={handleReopenOrder}
-                onCloseInvoice={handleCloseInvoice}
               />
             )}
             {currentAdminTab === 'menu' && (
@@ -1348,16 +1552,32 @@ export default function App() {
                 }
               />
             )}
-            {currentAdminTab === 'tables' && (
+            {currentAdminTab === 'tables' && permissions.canViewTables && (
               <TablesTab
                 state={appState}
                 restaurantId={activeAccount?.id ?? null}
                 dbSyncStatus={dbSyncStatus}
                 dbError={dbError}
                 confirmedCardStatuses={confirmedCardStatuses}
+                openSessionTableIds={openSessions.map((s) => s.tableId)}
+                canManageCatalog={permissions.canManageTablesCatalog}
+                canManageServiceStatus={permissions.canManageTableServiceStatus}
                 onAddTable={handleAddTable}
-                onSaveTable={isDbConnected ? handleSaveTable : undefined}
-                onToggleArchiveTable={isDbConnected ? handleToggleArchiveTable : undefined}
+                onSaveTable={
+                  isDbConnected && permissions.canManageTablesCatalog
+                    ? handleSaveTable
+                    : undefined
+                }
+                onToggleArchiveTable={
+                  isDbConnected && permissions.canManageTablesCatalog
+                    ? handleToggleArchiveTable
+                    : undefined
+                }
+                onSetServiceStatus={
+                  isDbConnected && permissions.canManageTableServiceStatus
+                    ? handleSetTableServiceStatus
+                    : undefined
+                }
                 onNotifyCustomerLinkUnavailable={handleNotifyCustomerLinkUnavailable}
                 onOpenOrdersTab={() => setCurrentAdminTab('orders')}
               />
