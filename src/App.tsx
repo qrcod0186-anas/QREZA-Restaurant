@@ -20,14 +20,17 @@ import type { DbSyncStatus } from './components/tabs/MenuTab';
 import { ModifiersTab } from './components/tabs/ModifiersTab';
 import { OrdersTab } from './components/tabs/OrdersTab';
 import { OwnerProfileTab } from './components/tabs/OwnerProfileTab';
+import { RestaurantSubscriptionTab } from './components/tabs/RestaurantSubscriptionTab';
 import { SettingsTab } from './components/tabs/SettingsTab';
-import { SubscriptionsTab } from './components/tabs/SubscriptionsTab';
 import { SummaryTab } from './components/tabs/SummaryTab';
 import { TablesTab } from './components/tabs/TablesTab';
 import { isSupabaseConfigured } from './lib/supabaseClient';
 import { authService } from './services/authService';
+import {
+  createEmptyOverview,
+  loadRestaurantSubscriptionOverview,
+} from './services/realSubscriptionService';
 import { subscriptionRequestsService } from './services/subscriptionRequestsService';
-import { subscriptionService } from './services/subscriptionService';
 import {
   archiveCategory,
   archiveItemSize,
@@ -88,10 +91,8 @@ import type {
   AuthView,
   RestaurantAccountSummary,
 } from './types/auth';
-import type {
-  SelectedPlanIntent,
-  SubscriptionDashboardSnapshot,
-} from './types/subscription';
+import type { SelectedPlanIntent } from './types/subscription';
+import type { RestaurantSubscriptionOverview } from './types/realSubscription';
 import {
   ROLE_LABELS_AR,
   canAccessAdminTab,
@@ -115,7 +116,7 @@ const ADMIN_TABS: TabConfig[] = [
   { key: 'menu', label: 'إدارة المنيو', icon: 'fa-utensils' },
   { key: 'modifiers', label: 'مجموعات الإضافات', icon: 'fa-layer-group' },
   { key: 'tables', label: 'الطاولات وQR', icon: 'fa-chair' },
-  { key: 'subscriptions', label: 'الخطط والاشتراكات', icon: 'fa-crown' },
+  { key: 'subscriptions', label: 'اشتراك المطعم', icon: 'fa-crown' },
   { key: 'profile', label: 'الملف الشخصي', icon: 'fa-id-card' },
   { key: 'settings', label: 'الخدمات والإعدادات', icon: 'fa-sliders' },
 ];
@@ -145,11 +146,9 @@ export default function App() {
   const [selectedPlan, setSelectedPlan] = useState<SelectedPlanIntent | null>(() =>
     subscriptionRequestsService.getSelectedPlanIntent(),
   );
-  const [subscriptionSnapshot, setSubscriptionSnapshot] =
-    useState<SubscriptionDashboardSnapshot>(() =>
-      subscriptionService.getSubscriptionDashboardSnapshot(
-        subscriptionService.getDemoRestaurantId(),
-      ),
+  const [subscriptionOverview, setSubscriptionOverview] =
+    useState<RestaurantSubscriptionOverview>(() =>
+      createEmptyOverview(isSupabaseConfigured ? 'idle' : 'unconfigured'),
     );
   const [activeAccount, setActiveAccount] = useState<RestaurantAccountSummary | null>(null);
   const [splashVisible, setSplashVisible] = useState<boolean>(true);
@@ -287,6 +286,9 @@ export default function App() {
     setLiveWaiterCalls([]);
     setSessionsError(null);
     setSessionsLoading(false);
+    setSubscriptionOverview(
+      createEmptyOverview(isSupabaseConfigured ? 'idle' : 'unconfigured'),
+    );
     setDbSyncStatus(isSupabaseConfigured ? 'idle' : 'unconfigured');
   }, []);
 
@@ -397,11 +399,31 @@ export default function App() {
     [refreshSessionsFromSupabase, showToast],
   );
 
+  const refreshSubscriptionFromSupabase = useCallback(
+    async (account: RestaurantAccountSummary | null) => {
+      if (!account || account.isPreviewOnly || !account.id) {
+        setSubscriptionOverview(
+          createEmptyOverview(isSupabaseConfigured ? 'unknown_error' : 'unconfigured'),
+        );
+        return;
+      }
+      setSubscriptionOverview((prev) => ({ ...prev, state: 'loading' }));
+      const overview = await loadRestaurantSubscriptionOverview({
+        account,
+        role: permissions.role,
+      });
+      setSubscriptionOverview(overview);
+    },
+    [permissions.role],
+  );
+
   useEffect(() => {
     if (authView === 'dashboard' && isDbConnected && activeAccount?.id) {
       void syncCatalogFromSupabase(activeAccount);
+      // قراءة اشتراك المطعم معزولة بالكامل: أي خطأ لا يعطل المنيو أو الطاولات أو الجلسات
+      void refreshSubscriptionFromSupabase(activeAccount);
     }
-  }, [authView, isDbConnected, activeAccount, syncCatalogFromSupabase]);
+  }, [authView, isDbConnected, activeAccount, syncCatalogFromSupabase, refreshSubscriptionFromSupabase]);
 
   // قنوات Realtime الخاصة بالمنيو والجلسات المفتوحة — تعيد جلب البيانات من قاعدة البيانات دائمًا
   useRestaurantRealtime({
@@ -1589,8 +1611,8 @@ export default function App() {
             {currentAdminTab === 'summary' && permissions.canViewSummary && (
               <SummaryTab
                 state={appState}
-                subscriptionSnapshot={
-                  permissions.canViewSubscriptions ? subscriptionSnapshot : null
+                subscriptionOverview={
+                  permissions.canViewSubscriptions ? subscriptionOverview : null
                 }
                 onOpenSubscriptions={
                   permissions.canViewSubscriptions
@@ -1689,12 +1711,14 @@ export default function App() {
               />
             )}
             {currentAdminTab === 'subscriptions' && permissions.canViewSubscriptions && (
-              <SubscriptionsTab
-                restaurantName={activeAccount?.restaurantName || appState.settings.restaurantName}
-                ownerEmail={activeAccount?.email}
-                isOwner={permissions.role === 'owner'}
-                onNotify={showToast}
-                onSnapshotChange={setSubscriptionSnapshot}
+              <RestaurantSubscriptionTab
+                overview={subscriptionOverview}
+                role={permissions.role}
+                onRefresh={
+                  isDbConnected && activeAccount
+                    ? () => void refreshSubscriptionFromSupabase(activeAccount)
+                    : undefined
+                }
               />
             )}
             {currentAdminTab === 'profile' && permissions.canViewOwnerProfile && (

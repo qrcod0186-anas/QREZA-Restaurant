@@ -5,11 +5,11 @@ import {
   getUnprocessedBatches,
 } from '../../utils/invoiceEngine';
 import type { AppState } from '../../types/admin';
-import type { SubscriptionDashboardSnapshot } from '../../types/subscription';
+import type { RestaurantSubscriptionOverview } from '../../types/realSubscription';
 
 interface SummaryTabProps {
   state: AppState;
-  subscriptionSnapshot?: SubscriptionDashboardSnapshot | null;
+  subscriptionOverview?: RestaurantSubscriptionOverview | null;
   onOpenSubscriptions?: () => void;
 }
 
@@ -34,7 +34,7 @@ function StatCard({ title, value, icon, colorClass }: StatCardProps) {
 
 export function SummaryTab({
   state,
-  subscriptionSnapshot,
+  subscriptionOverview,
   onOpenSubscriptions,
 }: SummaryTabProps) {
   const activeInvoices = getActiveInvoices(state);
@@ -56,26 +56,48 @@ export function SummaryTab({
   );
   const totalValue = activeValue + closedValue;
 
-  const sub = subscriptionSnapshot?.subscription ?? null;
-  const subEval = subscriptionSnapshot?.evaluation ?? null;
+  const currentSub = subscriptionOverview?.currentSubscription ?? null;
+  const subStatus = currentSub?.normalizedStatus ?? 'unknown';
+  const showNonActiveAlert =
+    subscriptionOverview?.state === 'ready' &&
+    (subStatus === 'expired' || subStatus === 'suspended' || subStatus === 'cancelled');
+
+  const summaryPlanTitle = (() => {
+    if (!subscriptionOverview) return null;
+    if (subscriptionOverview.state === 'loading') return 'جاري التحميل من Supabase...';
+    if (subscriptionOverview.state === 'unconfigured') return 'اتصال Supabase غير مضبوط';
+    if (subscriptionOverview.state === 'rls_denied') return 'غير متاح وفق الصلاحيات (RLS)';
+    if (subscriptionOverview.state === 'network_error') return 'تعذر الاتصال (الحالة غير معروفة)';
+    if (subscriptionOverview.state === 'schema_error') return 'تعذر قراءة الأعمدة أو العلاقات';
+    if (subscriptionOverview.state === 'unknown_error') return 'تعذر التحقق (الحالة غير معروفة)';
+    if (subscriptionOverview.state === 'no_subscription') return 'لا يوجد اشتراك مسجل';
+    if (!currentSub) return 'الحالة غير معروفة';
+    const planName = currentSub.plan
+      ? currentSub.plan.name_ar?.trim() ||
+        currentSub.plan.name_en?.trim() ||
+        currentSub.plan.plan_code
+      : currentSub.row.plan_id
+        ? 'خطة غير متاحة'
+        : 'بدون خطة مرتبطة';
+    return `${planName} · ${currentSub.statusLabelAr}`;
+  })();
 
   return (
     <div className="space-y-6">
-      {/* تنبيه الاشتراك عند قرب الانتهاء أو مهلة السماح أو الإيقاف */}
-      {subEval && subEval.alertLevel !== 'none' && subEval.headlineAr && (
+      {/* تنبيه عند انتهاء/إيقاف/إلغاء الاشتراك فقط — دون تعطيل أي وظيفة */}
+      {showNonActiveAlert && currentSub && (
         <div
           role="alert"
-          className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-            subEval.alertLevel === 'danger'
-              ? 'bg-red-500/10 border-red-500/40 text-red-100'
-              : 'bg-amber-500/10 border-amber-500/40 text-amber-100'
-          }`}
+          className="p-4 rounded-2xl border border-red-500/40 bg-red-500/10 text-red-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div className="space-y-0.5 text-sm">
-            <div className="font-extrabold">{subEval.headlineAr}</div>
-            {subEval.messageAr && (
-              <div className="text-xs opacity-90">{subEval.messageAr}</div>
-            )}
+            <div className="font-extrabold">
+              حالة اشتراك المطعم: {currentSub.statusLabelAr}
+            </div>
+            <div className="text-xs opacity-90">
+              يستمر دخول الكاشير وإدارة المنيو والطاولات وإغلاق الجلسات القائمة بشكل طبيعي.
+              التحقق النهائي من طلبات العملاء الجديدة يتم في Supabase.
+            </div>
           </div>
           {onOpenSubscriptions && (
             <button
@@ -83,7 +105,7 @@ export function SummaryTab({
               onClick={onOpenSubscriptions}
               className="px-4 py-2 rounded-xl bg-gold text-obsidian text-xs font-extrabold hover:bg-gold-light whitespace-nowrap self-start sm:self-auto"
             >
-              إدارة الاشتراك
+              عرض الاشتراك
             </button>
           )}
         </div>
@@ -128,34 +150,27 @@ export function SummaryTab({
         />
       </div>
 
-      {/* ملخص الاشتراك الحالي لمالك المطعم */}
-      {subscriptionSnapshot && (
+      {/* ملخص اشتراك المطعم الفعلي من Supabase */}
+      {subscriptionOverview && summaryPlanTitle && (
         <div className="p-5 rounded-2xl bg-obsidian/80 border border-gold/30 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="text-xs text-neutral-400">
-              ملخص الاشتراك (بيانات تجريبية للمرحلة الأولى)
+              اشتراك المطعم (بيانات Supabase الفعلية)
             </div>
-            <div className="text-lg font-extrabold text-white">
-              {sub ? `الخطة ${sub.nominalPlanNameAr}` : 'لا يوجد اشتراك مفعّل'} ·{' '}
-              <span className="text-gold-light text-sm font-bold">
-                {subEval?.statusLabelAr}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-neutral-300 tabular-nums">
-              <span>
-                البطاقات المفعّلة: {subscriptionSnapshot.activeCardsCount} /{' '}
-                {sub?.maxCards ?? 0}
-              </span>
-              <span>
-                موقوفة بالحد: {subscriptionSnapshot.suspendedByLimitCount}
-              </span>
-              <span>
-                المتبقي:{' '}
-                {subEval?.inGracePeriod
-                  ? `${subEval.graceDaysRemaining} أيام سماح`
-                  : `${subEval?.daysRemaining ?? 0} يوم`}
-              </span>
-            </div>
+            <div className="text-lg font-extrabold text-white">{summaryPlanTitle}</div>
+            {currentSub && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-neutral-300 tabular-nums">
+                <span>
+                  المدة المتبقية: {currentSub.remaining.labelAr}
+                </span>
+                <span>
+                  ينتهي:{' '}
+                  {currentSub.row.ends_at
+                    ? new Date(currentSub.row.ends_at).toLocaleDateString('ar-EG')
+                    : 'غير محدد'}
+                </span>
+              </div>
+            )}
           </div>
           {onOpenSubscriptions && (
             <button
@@ -163,7 +178,7 @@ export function SummaryTab({
               onClick={onOpenSubscriptions}
               className="min-h-[42px] px-5 py-2 rounded-xl bg-gold text-obsidian text-xs font-extrabold hover:bg-gold-light transition-colors whitespace-nowrap self-start md:self-auto"
             >
-              عرض الخطط والاشتراكات
+              تفاصيل اشتراك المطعم
             </button>
           )}
         </div>
