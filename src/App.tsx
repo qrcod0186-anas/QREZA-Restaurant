@@ -13,15 +13,21 @@ import { CompleteProfileView } from './components/auth/CompleteProfileView';
 import { ForgotPasswordView } from './components/auth/ForgotPasswordView';
 import { LoginView } from './components/auth/LoginView';
 import { RegisterView } from './components/auth/RegisterView';
+import { PricingView } from './components/public/PricingView';
+import { PublicLandingView } from './components/public/PublicLandingView';
 import { MenuTab } from './components/tabs/MenuTab';
 import type { DbSyncStatus } from './components/tabs/MenuTab';
 import { ModifiersTab } from './components/tabs/ModifiersTab';
 import { OrdersTab } from './components/tabs/OrdersTab';
+import { OwnerProfileTab } from './components/tabs/OwnerProfileTab';
 import { SettingsTab } from './components/tabs/SettingsTab';
+import { SubscriptionsTab } from './components/tabs/SubscriptionsTab';
 import { SummaryTab } from './components/tabs/SummaryTab';
 import { TablesTab } from './components/tabs/TablesTab';
 import { isSupabaseConfigured } from './lib/supabaseClient';
 import { authService } from './services/authService';
+import { subscriptionRequestsService } from './services/subscriptionRequestsService';
+import { subscriptionService } from './services/subscriptionService';
 import {
   archiveCategory,
   archiveItemSize,
@@ -82,6 +88,10 @@ import type {
   AuthView,
   RestaurantAccountSummary,
 } from './types/auth';
+import type {
+  SelectedPlanIntent,
+  SubscriptionDashboardSnapshot,
+} from './types/subscription';
 import {
   ROLE_LABELS_AR,
   canAccessAdminTab,
@@ -105,6 +115,8 @@ const ADMIN_TABS: TabConfig[] = [
   { key: 'menu', label: 'إدارة المنيو', icon: 'fa-utensils' },
   { key: 'modifiers', label: 'مجموعات الإضافات', icon: 'fa-layer-group' },
   { key: 'tables', label: 'الطاولات وQR', icon: 'fa-chair' },
+  { key: 'subscriptions', label: 'الخطط والاشتراكات', icon: 'fa-crown' },
+  { key: 'profile', label: 'الملف الشخصي', icon: 'fa-id-card' },
   { key: 'settings', label: 'الخدمات والإعدادات', icon: 'fa-sliders' },
 ];
 
@@ -129,7 +141,16 @@ export default function App() {
   stateRef.current = appState;
 
   const [currentAdminTab, setCurrentAdminTab] = useState<AdminTabKey>('summary');
-  const [authView, setAuthView] = useState<AuthView>('login');
+  const [authView, setAuthView] = useState<AuthView>('landing');
+  const [selectedPlan, setSelectedPlan] = useState<SelectedPlanIntent | null>(() =>
+    subscriptionRequestsService.getSelectedPlanIntent(),
+  );
+  const [subscriptionSnapshot, setSubscriptionSnapshot] =
+    useState<SubscriptionDashboardSnapshot>(() =>
+      subscriptionService.getSubscriptionDashboardSnapshot(
+        subscriptionService.getDemoRestaurantId(),
+      ),
+    );
   const [activeAccount, setActiveAccount] = useState<RestaurantAccountSummary | null>(null);
   const [splashVisible, setSplashVisible] = useState<boolean>(true);
   const [splashExtended, setSplashExtended] = useState<boolean>(false);
@@ -228,7 +249,7 @@ export default function App() {
 
       if (outcome.status === 'unauthenticated') {
         setActiveAccount(null);
-        setAuthView('login');
+        setAuthView('landing');
         setSplashVisible(false);
         return;
       }
@@ -1297,6 +1318,46 @@ export default function App() {
   const canEnterDashboard =
     authView === 'dashboard' && authService.canAccessDashboard(activeAccount);
 
+  if (!canEnterDashboard && authView === 'landing') {
+    return (
+      <>
+        <PublicLandingView
+          onNavigatePricing={() => setAuthView('pricing')}
+          onNavigateRegister={() => setAuthView('register')}
+          onNavigateLogin={() => setAuthView('login')}
+        />
+        <Toast visible={toast.visible} message={toast.message} icon={toast.icon} />
+      </>
+    );
+  }
+
+  if (!canEnterDashboard && authView === 'pricing') {
+    return (
+      <>
+        <PricingView
+          selectedPlan={selectedPlan}
+          onSelectPlan={(intent) => {
+            subscriptionRequestsService.selectPlanIntent(
+              intent.planCode,
+              intent.durationMonths,
+              'public_pricing',
+            );
+            setSelectedPlan(intent);
+            showToast(
+              `تم حفظ اختيار الخطة ${intent.planNameAr} — أكمل بيانات تسجيل المطعم`,
+              'fa-circle-check',
+            );
+            setAuthView('register');
+          }}
+          onNavigateLanding={() => setAuthView('landing')}
+          onNavigateLogin={() => setAuthView('login')}
+          onNavigateRegister={() => setAuthView('register')}
+        />
+        <Toast visible={toast.visible} message={toast.message} icon={toast.icon} />
+      </>
+    );
+  }
+
   if (!canEnterDashboard) {
     const shellMeta = (() => {
       if (authView === 'register') {
@@ -1366,6 +1427,8 @@ export default function App() {
             <LoginView
               onNavigateRegister={() => setAuthView('register')}
               onNavigateForgotPassword={() => setAuthView('forgot_password')}
+              onNavigatePricing={() => setAuthView('pricing')}
+              onNavigateLanding={() => setAuthView('landing')}
               onAuthenticated={handleAuthenticated}
               onNeedsProfileCompletion={() => setAuthView('complete_profile')}
               onNotify={showToast}
@@ -1373,7 +1436,9 @@ export default function App() {
           )}
           {authView === 'register' && (
             <RegisterView
+              selectedPlan={selectedPlan}
               onNavigateLogin={() => setAuthView('login')}
+              onNavigatePricing={() => setAuthView('pricing')}
               onRegistrationPreviewReady={handleRegistrationPreviewReady}
               onNotify={showToast}
             />
@@ -1522,7 +1587,17 @@ export default function App() {
           {/* محتوى تبويبات الإدارة */}
           <div className="p-4 sm:p-6 flex-grow overflow-y-auto" id="adminTabContent">
             {currentAdminTab === 'summary' && permissions.canViewSummary && (
-              <SummaryTab state={appState} />
+              <SummaryTab
+                state={appState}
+                subscriptionSnapshot={
+                  permissions.canViewSubscriptions ? subscriptionSnapshot : null
+                }
+                onOpenSubscriptions={
+                  permissions.canViewSubscriptions
+                    ? () => setCurrentAdminTab('subscriptions')
+                    : undefined
+                }
+              />
             )}
             {currentAdminTab === 'orders' && (
               <OrdersTab
@@ -1611,6 +1686,24 @@ export default function App() {
                 }
                 onNotifyCustomerLinkUnavailable={handleNotifyCustomerLinkUnavailable}
                 onOpenOrdersTab={() => setCurrentAdminTab('orders')}
+              />
+            )}
+            {currentAdminTab === 'subscriptions' && permissions.canViewSubscriptions && (
+              <SubscriptionsTab
+                restaurantName={activeAccount?.restaurantName || appState.settings.restaurantName}
+                ownerEmail={activeAccount?.email}
+                isOwner={permissions.role === 'owner'}
+                onNotify={showToast}
+                onSnapshotChange={setSubscriptionSnapshot}
+              />
+            )}
+            {currentAdminTab === 'profile' && permissions.canViewOwnerProfile && (
+              <OwnerProfileTab
+                role={permissions.role}
+                accountEmail={activeAccount?.email}
+                accountRestaurantName={activeAccount?.restaurantName}
+                accountOwnerName={activeAccount?.ownerName}
+                onNotify={showToast}
               />
             )}
             {currentAdminTab === 'settings' && (

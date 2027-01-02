@@ -5,6 +5,8 @@ export type RestaurantAccountStatus =
   | 'suspended';
 
 export type AuthView =
+  | 'landing'
+  | 'pricing'
   | 'login'
   | 'register'
   | 'complete_profile'

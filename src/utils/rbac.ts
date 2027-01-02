@@ -18,6 +18,9 @@ export interface RolePermissions {
   canManageMenu: boolean;
   canManageModifiers: boolean;
   canManageSettings: boolean;
+  canViewSubscriptions: boolean;
+  canViewOwnerProfile: boolean;
+  canEditOwnerProfile: boolean;
 }
 
 export const ROLE_LABELS_AR: Record<RestaurantRole, string> = {
@@ -56,6 +59,9 @@ export function getRolePermissions(role: RestaurantRole | null | undefined): Rol
       canManageMenu: false,
       canManageModifiers: false,
       canManageSettings: false,
+      canViewSubscriptions: false,
+      canViewOwnerProfile: false,
+      canEditOwnerProfile: false,
     };
   }
 
@@ -77,6 +83,9 @@ export function getRolePermissions(role: RestaurantRole | null | undefined): Rol
       canManageMenu: false,
       canManageModifiers: false,
       canManageSettings: false,
+      canViewSubscriptions: false,
+      canViewOwnerProfile: false,
+      canEditOwnerProfile: false,
     };
   }
 
@@ -97,6 +106,9 @@ export function getRolePermissions(role: RestaurantRole | null | undefined): Rol
     canManageMenu: true,
     canManageModifiers: true,
     canManageSettings: true,
+    canViewSubscriptions: true,
+    canViewOwnerProfile: true,
+    canEditOwnerProfile: true,
   };
 }
 
@@ -115,6 +127,10 @@ export function canAccessAdminTab(
       return permissions.canManageModifiers;
     case 'tables':
       return permissions.canViewTables;
+    case 'subscriptions':
+      return permissions.canViewSubscriptions;
+    case 'profile':
+      return permissions.canViewOwnerProfile;
     case 'settings':
       return permissions.canManageSettings;
     default:

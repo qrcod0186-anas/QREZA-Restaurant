@@ -5,9 +5,12 @@ import {
   getUnprocessedBatches,
 } from '../../utils/invoiceEngine';
 import type { AppState } from '../../types/admin';
+import type { SubscriptionDashboardSnapshot } from '../../types/subscription';
 
 interface SummaryTabProps {
   state: AppState;
+  subscriptionSnapshot?: SubscriptionDashboardSnapshot | null;
+  onOpenSubscriptions?: () => void;
 }
 
 interface StatCardProps {
@@ -22,14 +25,18 @@ function StatCard({ title, value, icon, colorClass }: StatCardProps) {
     <div className="p-4 rounded-2xl bg-obsidian/80 border border-gold/25 flex items-center justify-between">
       <div>
         <div className="text-[11px] text-neutral-400">{title}</div>
-        <div className={`text-xl font-extrabold ${colorClass} mt-1`}>{value}</div>
+        <div className={`text-xl font-extrabold ${colorClass} mt-1 tabular-nums`}>{value}</div>
       </div>
       <i className={`fa-solid ${icon} text-2xl opacity-30 ${colorClass}`} />
     </div>
   );
 }
 
-export function SummaryTab({ state }: SummaryTabProps) {
+export function SummaryTab({
+  state,
+  subscriptionSnapshot,
+  onOpenSubscriptions,
+}: SummaryTabProps) {
   const activeInvoices = getActiveInvoices(state);
   const newBatchesCount = activeInvoices.reduce(
     (sum, inv) => sum + getUnprocessedBatches(inv).length,
@@ -49,9 +56,40 @@ export function SummaryTab({ state }: SummaryTabProps) {
   );
   const totalValue = activeValue + closedValue;
 
+  const sub = subscriptionSnapshot?.subscription ?? null;
+  const subEval = subscriptionSnapshot?.evaluation ?? null;
+
   return (
-    <>
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-6">
+    <div className="space-y-6">
+      {/* تنبيه الاشتراك عند قرب الانتهاء أو مهلة السماح أو الإيقاف */}
+      {subEval && subEval.alertLevel !== 'none' && subEval.headlineAr && (
+        <div
+          role="alert"
+          className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            subEval.alertLevel === 'danger'
+              ? 'bg-red-500/10 border-red-500/40 text-red-100'
+              : 'bg-amber-500/10 border-amber-500/40 text-amber-100'
+          }`}
+        >
+          <div className="space-y-0.5 text-sm">
+            <div className="font-extrabold">{subEval.headlineAr}</div>
+            {subEval.messageAr && (
+              <div className="text-xs opacity-90">{subEval.messageAr}</div>
+            )}
+          </div>
+          {onOpenSubscriptions && (
+            <button
+              type="button"
+              onClick={onOpenSubscriptions}
+              className="px-4 py-2 rounded-xl bg-gold text-obsidian text-xs font-extrabold hover:bg-gold-light whitespace-nowrap self-start sm:self-auto"
+            >
+              إدارة الاشتراك
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <StatCard
           title="الفواتير المفتوحة"
           value={activeInvoices.length}
@@ -89,6 +127,48 @@ export function SummaryTab({ state }: SummaryTabProps) {
           colorClass="text-gold"
         />
       </div>
+
+      {/* ملخص الاشتراك الحالي لمالك المطعم */}
+      {subscriptionSnapshot && (
+        <div className="p-5 rounded-2xl bg-obsidian/80 border border-gold/30 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="text-xs text-neutral-400">
+              ملخص الاشتراك (بيانات تجريبية للمرحلة الأولى)
+            </div>
+            <div className="text-lg font-extrabold text-white">
+              {sub ? `الخطة ${sub.nominalPlanNameAr}` : 'لا يوجد اشتراك مفعّل'} ·{' '}
+              <span className="text-gold-light text-sm font-bold">
+                {subEval?.statusLabelAr}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-neutral-300 tabular-nums">
+              <span>
+                البطاقات المفعّلة: {subscriptionSnapshot.activeCardsCount} /{' '}
+                {sub?.maxCards ?? 0}
+              </span>
+              <span>
+                موقوفة بالحد: {subscriptionSnapshot.suspendedByLimitCount}
+              </span>
+              <span>
+                المتبقي:{' '}
+                {subEval?.inGracePeriod
+                  ? `${subEval.graceDaysRemaining} أيام سماح`
+                  : `${subEval?.daysRemaining ?? 0} يوم`}
+              </span>
+            </div>
+          </div>
+          {onOpenSubscriptions && (
+            <button
+              type="button"
+              onClick={onOpenSubscriptions}
+              className="min-h-[42px] px-5 py-2 rounded-xl bg-gold text-obsidian text-xs font-extrabold hover:bg-gold-light transition-colors whitespace-nowrap self-start md:self-auto"
+            >
+              عرض الخطط والاشتراكات
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="p-4 rounded-2xl bg-obsidian/70 border border-gold/25 text-xs text-neutral-300 leading-relaxed space-y-1.5">
         <h4 className="font-bold text-gold-light">
           <i className="fa-solid fa-circle-info ml-1" />
@@ -104,6 +184,6 @@ export function SummaryTab({ state }: SummaryTabProps) {
           {state.notifications.length}
         </p>
       </div>
-    </>
+    </div>
   );
 }

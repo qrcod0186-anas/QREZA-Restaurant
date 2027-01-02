@@ -1,15 +1,20 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { authService } from '../../services/authService';
+import { plansService } from '../../services/plansService';
+import { subscriptionRequestsService } from '../../services/subscriptionRequestsService';
 import type {
   FieldErrors,
   RestaurantAccountSummary,
   RestaurantRegistrationInput,
 } from '../../types/auth';
+import type { SelectedPlanIntent } from '../../types/subscription';
 import { validateRegistrationForm } from '../../utils/authValidation';
 
 interface RegisterViewProps {
+  selectedPlan?: SelectedPlanIntent | null;
   onNavigateLogin: () => void;
+  onNavigatePricing?: () => void;
   onRegistrationPreviewReady: (account: RestaurantAccountSummary) => void;
   onNotify: (message: string, icon?: string) => void;
 }
@@ -26,7 +31,9 @@ const INITIAL_FORM: RestaurantRegistrationInput = {
 };
 
 export function RegisterView({
+  selectedPlan,
   onNavigateLogin,
+  onNavigatePricing,
   onRegistrationPreviewReady,
   onNotify,
 }: RegisterViewProps) {
@@ -64,6 +71,15 @@ export function RegisterView({
     setSubmitting(true);
     try {
       const result = await authService.signUpRestaurant(form);
+      if (selectedPlan) {
+        // ربط الخطة المختارة بطلب التسجيل داخل المستودع التجريبي فقط دون تغيير مسار Supabase Auth أو تفعيل أي خطة مدفوعة قبل موافقة الإدارة
+        subscriptionRequestsService.createRegistrationPlanRequest({
+          restaurantId: result.data?.id ?? undefined,
+          restaurantName: form.restaurantName,
+          ownerEmail: form.email,
+          intent: selectedPlan,
+        });
+      }
       if (result.ok && result.data) {
         onNotify('تم تسجيل حساب المطعم بنجاح وهو قيد المراجعة', 'fa-circle-check');
         onRegistrationPreviewReady(result.data);
@@ -77,8 +93,11 @@ export function RegisterView({
       } else if (result.errorCode === 'AUTH_NOT_CONFIGURED') {
         setNoticeTone('warning');
         setServiceNotice(
-          result.message ||
-            'لم يُنشأ حساب حقيقي على الخادم لعدم ضبط متغيرات اتصال Supabase (VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY).',
+          (result.message ||
+            'لم يُنشأ حساب حقيقي على الخادم لعدم ضبط متغيرات اتصال Supabase (VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY).') +
+            (selectedPlan
+              ? ` تم الاحتفاظ باختيارك (${selectedPlan.planNameAr} — ${plansService.getDurationLabelAr(selectedPlan.durationMonths)}) في طلب المعاينة التجريبية.`
+              : ''),
         );
         onNotify('اتصال Supabase غير مضبوط بعد', 'fa-circle-info');
       } else {
@@ -102,6 +121,50 @@ export function RegisterView({
   return (
     <>
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        {selectedPlan ? (
+          <div className="p-3.5 rounded-2xl bg-gold/10 border border-gold/40 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="space-y-0.5">
+              <div className="text-gold-light font-extrabold">
+                الخطة المختارة مع طلب التسجيل: {selectedPlan.planNameAr}
+              </div>
+              <div className="text-neutral-200 tabular-nums">
+                {selectedPlan.maxCards} بطاقات ·{' '}
+                {plansService.getDurationLabelAr(selectedPlan.durationMonths)} ·{' '}
+                {selectedPlan.priceEgp === 0
+                  ? 'مجاني (0 ج.م)'
+                  : `${selectedPlan.priceEgp} ج.م`}
+              </div>
+              <div className="text-[11px] text-neutral-400">
+                تبقى مرتبطة بطلبك ولن تُفعّل أي خطة مدفوعة قبل موافقة الإدارة.
+              </div>
+            </div>
+            {onNavigatePricing && (
+              <button
+                type="button"
+                onClick={onNavigatePricing}
+                className="px-3.5 py-2 rounded-xl bg-charcoal border border-gold/35 text-gold-light font-bold hover:bg-gold/10 whitespace-nowrap"
+              >
+                تغيير الخطة
+              </button>
+            )}
+          </div>
+        ) : (
+          onNavigatePricing && (
+            <div className="p-3 rounded-2xl bg-charcoal border border-gold/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-neutral-300">
+                لم تختَر خطة بعد — يمكنك تصفّح الخطط والأسعار قبل إرسال الطلب.
+              </span>
+              <button
+                type="button"
+                onClick={onNavigatePricing}
+                className="text-gold-light font-bold hover:text-gold whitespace-nowrap"
+              >
+                عرض الخطط والأسعار
+              </button>
+            </div>
+          )
+        )}
+
         <div className="p-3 rounded-2xl bg-gold/5 border border-gold/25 text-[11px] text-neutral-300 leading-relaxed flex items-start gap-2">
           <i className="fa-solid fa-circle-info text-gold mt-0.5 shrink-0" />
           <span>

@@ -7,6 +7,8 @@ import { validateLoginForm } from '../../utils/authValidation';
 interface LoginViewProps {
   onNavigateRegister: () => void;
   onNavigateForgotPassword: () => void;
+  onNavigatePricing?: () => void;
+  onNavigateLanding?: () => void;
   onAuthenticated: (account: RestaurantAccountSummary) => void;
   onNeedsProfileCompletion: () => void;
   onNotify: (message: string, icon?: string) => void;
@@ -15,6 +17,8 @@ interface LoginViewProps {
 export function LoginView({
   onNavigateRegister,
   onNavigateForgotPassword,
+  onNavigatePricing,
+  onNavigateLanding,
   onAuthenticated,
   onNeedsProfileCompletion,
   onNotify,
@@ -174,15 +178,39 @@ export function LoginView({
       </button>
 
       {/* الانتقال إلى إنشاء حساب مطعم جديد */}
-      <div className="pt-3 border-t border-gold/15 text-center text-xs text-neutral-400">
-        ليس لديك حساب مطعم بعد؟{' '}
-        <button
-          type="button"
-          onClick={onNavigateRegister}
-          className="text-gold-light font-bold hover:text-gold transition-colors mr-1"
-        >
-          إنشاء حساب مطعم جديد
-        </button>
+      <div className="pt-3 border-t border-gold/15 text-center space-y-2.5 text-xs text-neutral-400">
+        <div>
+          ليس لديك حساب مطعم بعد؟{' '}
+          <button
+            type="button"
+            onClick={onNavigateRegister}
+            className="text-gold-light font-bold hover:text-gold transition-colors mr-1"
+          >
+            إنشاء حساب مطعم جديد
+          </button>
+        </div>
+        {(onNavigatePricing || onNavigateLanding) && (
+          <div className="flex items-center justify-center gap-4 pt-1">
+            {onNavigatePricing && (
+              <button
+                type="button"
+                onClick={onNavigatePricing}
+                className="text-neutral-300 hover:text-gold-light font-semibold transition-colors"
+              >
+                الخطط والأسعار
+              </button>
+            )}
+            {onNavigateLanding && (
+              <button
+                type="button"
+                onClick={onNavigateLanding}
+                className="text-neutral-400 hover:text-gold-light transition-colors"
+              >
+                الصفحة التعريفية
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </form>
   );

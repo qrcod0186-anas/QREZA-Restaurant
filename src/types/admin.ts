@@ -4,6 +4,8 @@ export type AdminTabKey =
   | 'menu'
   | 'modifiers'
   | 'tables'
+  | 'subscriptions'
+  | 'profile'
   | 'settings';
 
 export type OrderStatusKey =
